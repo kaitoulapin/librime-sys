@@ -4,9 +4,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// The librime version whose official binary is downloaded by default and
-/// whose bindings are kept in the repository as a libclang-free fallback.
-const DEFAULT_LIBRIME_VERSION: &str = "1.18.0";
 const UPSTREAM_REPO: &str = "rime/librime";
 const USER_AGENT: &str = concat!("librime-sys/", env!("CARGO_PKG_VERSION"));
 const MAX_DOWNLOAD_BYTES: u64 = 128 * 1024 * 1024;
@@ -78,18 +75,31 @@ fn main() {
     }
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    let manifest_path = env::var_os("CARGO_MANIFEST_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| manifest_dir.join("Cargo.toml"));
+    println!("cargo:rerun-if-changed={}", manifest_path.display());
+    let upstream_version = declared_upstream_version(&manifest_path);
+
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let target = env::var("TARGET").unwrap();
-    let version =
-        env::var("LIBRIME_VERSION").unwrap_or_else(|_| DEFAULT_LIBRIME_VERSION.to_owned());
+    let version = env::var("LIBRIME_VERSION").unwrap_or_else(|_| upstream_version.clone());
 
-    let resolved = match resolve(&manifest_dir, &out_dir, &target, &version) {
+    let resolved = match resolve(
+        &manifest_dir,
+        &out_dir,
+        &target,
+        &version,
+        &upstream_version,
+    ) {
         Ok(resolved) => resolved,
         Err(failure) => panic!("librime-sys: {}", failure.message),
     };
 
     println!("cargo:librime_origin={}", resolved.origin);
+    println!("cargo:librime_upstream_version={upstream_version}");
     println!("cargo:librime_version={version}");
+    println!("cargo:rustc-env=LIBRIME_COMPATIBLE_VERSION={upstream_version}");
     println!("cargo:include={}", resolved.include_dir.display());
     println!(
         "cargo:rustc-link-search=native={}",
@@ -109,11 +119,36 @@ fn main() {
     provide_bindings(&manifest_dir, &out_dir, &resolved.include_dir, &target);
 }
 
+/// Read the upstream librime version declared in `Cargo.toml` metadata so the
+/// manifest stays the single source of truth for what this crate targets.
+fn declared_upstream_version(manifest_path: &Path) -> String {
+    let raw = fs::read_to_string(manifest_path)
+        .unwrap_or_else(|e| panic!("librime-sys: cannot read {}: {e}", manifest_path.display()));
+    let manifest: toml::Value = toml::from_str(&raw)
+        .unwrap_or_else(|e| panic!("librime-sys: invalid {}: {e}", manifest_path.display()));
+    let version = manifest
+        .get("package")
+        .and_then(|p| p.get("metadata"))
+        .and_then(|m| m.get("librime"))
+        .and_then(|l| l.get("compatible-version"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    match version {
+        Some(v) => v.to_owned(),
+        None => panic!(
+            "librime-sys: {} must declare a non-empty [package.metadata.librime] compatible-version",
+            manifest_path.display()
+        ),
+    }
+}
+
 fn resolve(
     manifest_dir: &Path,
     out_dir: &Path,
     target: &str,
     version: &str,
+    upstream_version: &str,
 ) -> Result<Resolved, Failure> {
     // 1. Explicit environment variables always win (system package, custom build, wrapper crate...).
     let inc_env = env::var_os("LIBRIME_INCLUDE_DIR").or_else(|| env::var_os("RIME_INCLUDE_DIR"));
@@ -163,7 +198,7 @@ fn resolve(
     // Only the official prebuilt release is used. There is deliberately no
     // automatic build-from-source fallback; set LIBRIME_*_DIR explicitly to use
     // a native librime that you built or installed yourself.
-    provision_prebuilt(out_dir, target, version)
+    provision_prebuilt(out_dir, target, version, upstream_version)
 }
 
 fn validate_dirs(include_dir: &Path, lib_dir: &Path) -> Result<(), String> {
@@ -244,40 +279,51 @@ struct AssetInfo {
     sha256: Option<String>,
 }
 
-/// Release assets for the default pinned version. Keeping their names and
-/// checksums here means the default build never depends on the GitHub API
-/// (which is rate limited for unauthenticated callers).
-fn pinned_asset(version: &str, target: &str) -> Option<(&'static str, &'static str)> {
-    if version != "1.18.0" {
+/// Release asset names and checksums for the version declared in
+/// `[package.metadata.librime] compatible-version`. Keeping them here means the
+/// default build never depends on the GitHub API (which is rate limited for
+/// unauthenticated callers). Update these digests together with the metadata
+/// version; a mismatch is caught by the SHA-256 check.
+fn pinned_asset(
+    version: &str,
+    upstream_version: &str,
+    target: &str,
+) -> Option<(String, &'static str)> {
+    if version != upstream_version {
         return None;
     }
-    let entry = match target {
+    let (name, sha256) = match target {
         "x86_64-pc-windows-msvc" => (
-            "rime-1.18.0-Windows-msvc-x64.7z",
+            format!("rime-{version}-Windows-msvc-x64.7z"),
             "a10f0adabbe4aff889ce9555f9ebea9857d2ce565e25246efe9c9d878d3cbad7",
         ),
         "i686-pc-windows-msvc" => (
-            "rime-1.18.0-Windows-msvc-x86.7z",
+            format!("rime-{version}-Windows-msvc-x86.7z"),
             "ca1d010cad49205b31f0c13e0357f458cfd98cca47a65a65345a356c66009e0f",
         ),
         "aarch64-pc-windows-msvc" => (
-            "rime-1.18.0-Windows-msvc-arm64.7z",
+            format!("rime-{version}-Windows-msvc-arm64.7z"),
             "6a34255ff65493c246d3c92e0c7ca188c63f89f35d54ad11cdd5dc7fd756ef49",
         ),
         "x86_64-pc-windows-gnu" => (
-            "rime-1.18.0-Windows-mingw.tar.bz2",
+            format!("rime-{version}-Windows-mingw.tar.bz2"),
             "8624962e2e61b8736d8f107970cc416560ebdcd2c0c70b8ed2ff9b11bec176ee",
         ),
         "x86_64-apple-darwin" | "aarch64-apple-darwin" => (
-            "rime-1.18.0-macOS-universal.tar.bz2",
+            format!("rime-{version}-macOS-universal.tar.bz2"),
             "e82c4986b4efae96887d25097cbf712b6f47ab1cb27a36d4222dff9ff597568e",
         ),
         _ => return None,
     };
-    Some(entry)
+    Some((name, sha256))
 }
 
-fn provision_prebuilt(out_dir: &Path, target: &str, version: &str) -> Result<Resolved, Failure> {
+fn provision_prebuilt(
+    out_dir: &Path,
+    target: &str,
+    version: &str,
+    upstream_version: &str,
+) -> Result<Resolved, Failure> {
     let spec = asset_spec_for_target(target).ok_or_else(|| {
         Failure::unavailable(format!(
             "upstream librime publishes no prebuilt binary for Rust target {target}"
@@ -295,7 +341,7 @@ fn provision_prebuilt(out_dir: &Path, target: &str, version: &str) -> Result<Res
         return Ok(resolved);
     }
 
-    let asset = resolve_asset(version, target, &spec)?;
+    let asset = resolve_asset(version, target, &spec, upstream_version)?;
 
     println!(
         "cargo:warning=librime-sys: downloading prebuilt librime {} from {}",
@@ -426,11 +472,16 @@ fn safe_component(value: &str) -> String {
     }
 }
 
-fn resolve_asset(version: &str, target: &str, spec: &AssetSpec) -> Result<AssetInfo, Failure> {
-    if let Some((name, sha256)) = pinned_asset(version, target) {
+fn resolve_asset(
+    version: &str,
+    target: &str,
+    spec: &AssetSpec,
+    upstream_version: &str,
+) -> Result<AssetInfo, Failure> {
+    if let Some((name, sha256)) = pinned_asset(version, upstream_version, target) {
         return Ok(AssetInfo {
-            name: name.to_owned(),
             url: format!("https://github.com/{UPSTREAM_REPO}/releases/download/{version}/{name}"),
+            name,
             sha256: Some(sha256.to_owned()),
         });
     }

@@ -12,9 +12,20 @@ There is **no automatic build-from-source fallback** for librime. If upstream ha
 
 The normal path needs no CMake, Boost, git, C++ toolchain, or pre-installed LLVM. libclang and the native librime archives are downloaded once into `<target-dir>/librime-sys-cache/`, verified by SHA-256, extracted with pure Rust crates, and reused by later builds. Bindings are never checked in: if libclang cannot be obtained or bindgen fails, the build fails with an error. On hosts where automatic libclang provisioning is unavailable, set `LIBCLANG_PATH` to an existing LLVM installation.
 
+## Upstream compatibility
+
+The upstream librime release this crate targets is declared in `Cargo.toml` metadata and is the single source of truth for the default download:
+
+```toml
+[package.metadata.librime]
+compatible-version = "1.18.0"
+```
+
+`build.rs` reads this value (and reruns when `Cargo.toml` changes); it is also exposed to Rust code as `librime_sys::LIBRIME_COMPATIBLE_VERSION`. Cargo tooling and downstream `build.rs` scripts can read the same value from Cargo metadata. Setting `LIBRIME_VERSION` overrides which release is used for a particular build without changing the declared compatible version.
+
 ## Prebuilt librime
 
-The pinned default is librime **1.18.0**. Its asset names and SHA-256 digests are embedded in `build.rs`, so the default path does not call the GitHub API and is not affected by its unauthenticated rate limit.
+The pinned default is librime **1.18.0** (the declared `compatible-version`). Its asset names are derived from that version and their SHA-256 digests are embedded in `build.rs`, so the default path does not call the GitHub API and is not affected by its unauthenticated rate limit. When bumping `compatible-version`, update the pinned digest table in `build.rs` as well; a stale digest is rejected by the checksum verification.
 
 | Rust target | Upstream asset |
 |---|---|
@@ -55,16 +66,16 @@ On other build hosts, automatic provisioning of libclang is unavailable; set `LI
 | `LIBRIME_INCLUDE_DIR` or `RIME_INCLUDE_DIR` | Use these headers instead of automatic provisioning. Bindings are generated from them at compile time. |
 | `LIBRIME_LIB_DIR` or `RIME_LIB_DIR` | Use this library directory instead of automatic provisioning. |
 | `LIBRIME_SYS_MODE` | `auto` (default: explicit env, then local `librime/dist`, then download) or `prebuilt` (skip local `librime/dist`, download only). |
-| `LIBRIME_VERSION` | `1.18.0` by default. Any other release tag, or `latest`, is resolved through the GitHub Releases API. |
+| `LIBRIME_VERSION` | Defaults to `[package.metadata.librime] compatible-version` (currently `1.18.0`). Any other release tag, or `latest`, is resolved through the GitHub Releases API. |
 | `LIBRIME_SYS_CACHE_DIR` | Base directory for downloaded librime archives and libclang. |
 | `GITHUB_TOKEN` or `GH_TOKEN` | Optional token used when querying the GitHub API for non-default versions. |
 | `LIBCLANG_PATH` | Existing directory containing libclang. When set, it is used as-is and nothing is downloaded for libclang; unset it to use automatic provisioning. |
 
-Every version, including the default `1.18.0`, requires bindgen and a usable libclang (auto-downloaded or from `LIBCLANG_PATH`).
+Every selected version requires bindgen and a usable libclang (auto-downloaded or from `LIBCLANG_PATH`).
 
 ## How bindings are produced
 
-`build.rs` sets `LIBCLANG_PATH` for its own process to the cache directory, then invokes bindgen 0.73 on `wrapper.h` with `-I<headers of the selected librime>` and an allowlist that keeps only `Rime*`/`rime_*` API items (plus `True`/`False`), so the output stays portable. The generated file is written to `OUT_DIR/bindings.rs` and included by `src/lib.rs`; nothing is stored in the source tree. Cargo metadata reports `cargo:librime_bindings=generated` on success, and `cargo:librime_libclang` records where libclang came from. Build output with `-vv` shows these `cargo:` lines.
+`build.rs` sets `LIBCLANG_PATH` for its own process to the cache directory, then invokes bindgen 0.73 on `wrapper.h` with `-I<headers of the selected librime>` and an allowlist that keeps only `Rime*`/`rime_*` API items (plus `True`/`False`), so the output stays portable. The generated file is written to `OUT_DIR/bindings.rs` and included by `src/lib.rs`; nothing is stored in the source tree. Cargo metadata reports `cargo:librime_bindings=generated` on success, `cargo:librime_libclang` records where libclang came from, and `cargo:librime_upstream_version` reports the declared compatible version. Build output with `-vv` shows these `cargo:` lines.
 
 ## Development with `cargo-make`
 

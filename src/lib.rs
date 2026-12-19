@@ -4,6 +4,10 @@
 
 include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 
+/// Upstream librime release this crate declares compatibility with, read from
+/// `[package.metadata.librime] compatible-version` in `Cargo.toml`.
+pub const LIBRIME_COMPATIBLE_VERSION: &str = env!("LIBRIME_COMPATIBLE_VERSION");
+
 macro_rules! impl_rime_struct_default {
     ($($t:ty),* $(,)?) => {
         $(

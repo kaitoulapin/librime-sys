@@ -10,6 +10,10 @@ categories = ["external-ffi-bindings", "api-bindings"]
 license = "BSD-3-Clause"
 links = "rime"
 
+[package.metadata.librime]
+# Upstream librime release these bindings and the default prebuilt assets target.
+compatible-version = "1.18.0"
+
 [features]
 separate-gears-lib = []
 
@@ -20,6 +24,7 @@ serde_json = "1.0.157"
 sevenz-rust2 = { version = "0.28.0", default-features = false, features = ["util"] }
 sha2 = "0.11.3"
 tar = "0.4.47"
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target."cfg(windows)".build-dependencies]
