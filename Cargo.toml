@@ -20,6 +20,7 @@ separate-gears-lib = []
 [build-dependencies]
 bindgen = "0.73.2"
 bzip2 = "0.6.1"
+flate2 = "1"
 ruzstd = "0.9.1"
 sevenz-rust2 = { version = "0.29.0", default-features = false, features = ["util"] }
 sha2 = "0.11.3"

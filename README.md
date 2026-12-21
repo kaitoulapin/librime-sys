@@ -20,7 +20,11 @@ does not trigger a source build. Release archives are unpacked in Rust (7z,
 tar.bz2, or tar.zst); no external extractor is needed. The release and source
 caches are separate and are shared across Cargo profiles.
 
-Source mode needs Git, system Xmake 3.1+, and a C/C++ toolchain. It clones
+Source mode needs Git and a C/C++ toolchain for the target. The script uses a
+system Xmake 3.1.0 or newer when available. Otherwise it caches the official
+Xmake 3.1.3 bundle for the build host. On Unix, if no bundle is available or
+it cannot run (e.g. newer glibc), it builds the official source archive using
+a host C compiler and GNU Make (`gmake` on FreeBSD). The librime build clones
 the pinned tag, confirms the exact Git commit, and installs a shared Release SDK
 with Lua, Octagram and Predict merged. The native profile is independent of
 Cargo's Debug/Release selection. By default Xmake's files stay in the Cargo cache;

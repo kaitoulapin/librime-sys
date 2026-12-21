@@ -78,6 +78,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=PATH");
     for file in [
         "build.rs",
+        "build_support/xmake.rs",
         "build_support/source.rs",
         "wrapper.h",
         "include/keycodes.h",
@@ -393,6 +394,8 @@ fn provision_prebuilt(out_dir: &Path, target: &str, spec: AssetSpec) -> Result<R
 
 #[path = "build_support/source.rs"]
 mod source;
+#[path = "build_support/xmake.rs"]
+mod xmake;
 use source::provision_source;
 
 fn safe_component(value: &str) -> String {

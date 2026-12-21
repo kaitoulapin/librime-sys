@@ -155,7 +155,7 @@ pub(super) fn provision_source(out_dir: &Path, target: &str) -> Result<Resolved,
         .unwrap_or(4)
         .clamp(1, 8)
         .to_string();
-    let exe = env::var_os("LIBRIME_SYS_XMAKE").unwrap_or_else(|| "xmake".into());
+    let exe = super::xmake::resolve(out_dir, &host, &jobs)?;
     let xmake = || {
         let mut command = Command::new(&exe);
         command.current_dir(&checkout);
