@@ -4,6 +4,7 @@ version = "0.5.0-xbuild.3"
 edition = "2021"
 description = "Rust FFI bindings for librime with automatic native library provisioning"
 repository = "https://github.com/kaitoulapin/librime-sys"
+documentation = "https://docs.rs/librime-sys-xbuild/latest/librime_sys/"
 readme = "README.md"
 keywords = ["rime", "ime", "ffi", "bindings"]
 categories = ["external-ffi-bindings", "api-bindings"]
