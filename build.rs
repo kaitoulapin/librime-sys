@@ -611,19 +611,19 @@ fn deploy_runtime(dll: &Path, out_dir: &Path, target: &str) {
     let Some(profile_dir) = profile_dir_from_out(out_dir) else {
         return;
     };
-    let mut destinations = vec![profile_dir.to_path_buf()];
-    for sub in ["deps", "examples"] {
-        let dir = profile_dir.join(sub);
-        if dir.is_dir() {
-            destinations.push(dir);
-        }
-    }
+    // Cargo may create these directories only after dependency build scripts
+    // have run. Stage into them even on the first build of an example or test.
+    let destinations = [
+        profile_dir.to_path_buf(),
+        profile_dir.join("deps"),
+        profile_dir.join("examples"),
+    ];
     let dll_name = dll
         .file_name()
         .unwrap_or_else(|| std::ffi::OsStr::new("rime.dll"));
     for dir in destinations {
         let dest = dir.join(dll_name);
-        if let Err(e) = copy_if_changed(dll, &dest) {
+        if let Err(e) = fs::create_dir_all(&dir).and_then(|()| copy_if_changed(dll, &dest)) {
             println!(
                 "cargo:warning=librime-sys: could not place {} next to target binaries in {} ({e}); make sure the librime DLL is discoverable at runtime for {target}",
                 dll_name.to_string_lossy(),

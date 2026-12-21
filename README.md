@@ -81,3 +81,11 @@ direct dependents' build scripts, alongside `DEP_RIME_SDK_ROOT` and
 `DEP_RIME_INCLUDE`. Applications that need conversion still arrange the
 runtime data path. The Rust constant `LIBRIME_COMPATIBLE_VERSION` reports the
 upstream API baseline declared in Cargo.toml.
+
+For fresh Windows builds, the conventional Cargo profile root, `deps/` and
+`examples/` are prepared before copying the DLLs; MinGW stages the SDK's
+bundled runtime DLLs too. This development staging is not an installer.
+For standalone Unix executables, package the runtime libraries yourself and
+set a relative executable runpath (e.g. `$ORIGIN` on Linux and FreeBSD
+or `@loader_path` on macOS if the libraries are next to the executable).
+The sys crate intentionally does not impose a runpath on downstream executables.
