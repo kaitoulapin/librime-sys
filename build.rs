@@ -7,7 +7,7 @@ use std::time::Duration;
 const FORK_REPO: &str = "kaitoulapin/librime";
 const RELEASE_TAG: &str = "1.19.0-xbuild.1";
 const SOURCE_REV: &str = "a14c7568dc66f509bfc7da290c980c49d29f137d";
-const USER_AGENT: &str = concat!("librime-sys/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
 const MAX_DOWNLOAD_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug)]

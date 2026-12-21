@@ -1,6 +1,6 @@
 [package]
-name = "librime-sys"
-version = "0.5.0"
+name = "librime-sys-xbuild"
+version = "0.5.0-xbuild.1"
 edition = "2021"
 description = "Rust FFI bindings for librime with automatic native library provisioning"
 repository = "https://github.com/kaitoulapin/librime-sys"
@@ -9,6 +9,9 @@ keywords = ["rime", "ime", "ffi", "bindings"]
 categories = ["external-ffi-bindings", "api-bindings"]
 license = "BSD-3-Clause"
 links = "rime"
+
+[lib]
+name = "librime_sys"
 
 [package.metadata.librime]
 # Upstream librime release these bindings and the default prebuilt assets target.
