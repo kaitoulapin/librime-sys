@@ -4,7 +4,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const UPSTREAM_REPO: &str = "rime/librime";
+const FORK_REPO: &str = "kaitoulapin/librime";
+const RELEASE_TAG: &str = "1.19.0-xbuild.1";
 const USER_AGENT: &str = concat!("librime-sys/", env!("CARGO_PKG_VERSION"));
 const MAX_DOWNLOAD_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -61,16 +62,20 @@ fn main() {
         "LIBRIME_LIB_DIR",
         "RIME_LIB_DIR",
         "LIBRIME_VERSION",
+        "LIBRIME_SYS_SDK_DIR",
         "LIBRIME_SYS_MODE",
         "LIBRIME_SYS_CACHE_DIR",
-        "GITHUB_TOKEN",
-        "GH_TOKEN",
         "LIBCLANG_PATH",
         "BINDGEN_EXTRA_CLANG_ARGS",
     ] {
         println!("cargo:rerun-if-env-changed={name}");
     }
-    for file in ["wrapper.h", "include/keycodes.h", "include/modifiers.h"] {
+    for file in [
+        "build.rs",
+        "wrapper.h",
+        "include/keycodes.h",
+        "include/modifiers.h",
+    ] {
         println!("cargo:rerun-if-changed={file}");
     }
 
@@ -83,35 +88,54 @@ fn main() {
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let target = env::var("TARGET").unwrap();
-    let version = env::var("LIBRIME_VERSION").unwrap_or_else(|_| upstream_version.clone());
+    if let Ok(version) = env::var("LIBRIME_VERSION") {
+        assert_eq!(
+            version, RELEASE_TAG,
+            "librime-sys supports only the pinned fork tag"
+        );
+    }
 
-    let resolved = match resolve(
-        &manifest_dir,
-        &out_dir,
-        &target,
-        &version,
-        &upstream_version,
-    ) {
+    let resolved = match resolve(&manifest_dir, &out_dir, &target) {
         Ok(resolved) => resolved,
         Err(failure) => panic!("librime-sys: {}", failure.message),
     };
 
     println!("cargo:librime_origin={}", resolved.origin);
     println!("cargo:librime_upstream_version={upstream_version}");
-    println!("cargo:librime_version={version}");
+    println!("cargo:librime_version={RELEASE_TAG}");
     println!("cargo:rustc-env=LIBRIME_COMPATIBLE_VERSION={upstream_version}");
     println!("cargo:include={}", resolved.include_dir.display());
-    println!(
-        "cargo:rustc-link-search=native={}",
-        resolved.lib_dir.display()
-    );
+    if let Some(root) = resolved.lib_dir.parent() {
+        println!("cargo:sdk_root={}", root.display());
+        for relative in ["share/rime-data/opencc", "share/opencc"] {
+            let data = root.join(relative);
+            if data.is_dir() {
+                println!("cargo:opencc_data={}", data.display());
+                break;
+            }
+        }
+    }
+    let link_dir = resolved.lib_dir.clone();
+    // Cargo only adds build-output paths to the test/run loader environment.
+    // A symlink gives it a stable path under OUT_DIR without copying the SDK.
+    #[cfg(unix)]
+    let link_dir = if target.contains("windows") {
+        link_dir
+    } else {
+        unix_link_dir(&link_dir, &out_dir)
+            .unwrap_or_else(|e| panic!("librime-sys: cannot stage the Unix runtime path: {e}"))
+    };
+    println!("cargo:rustc-link-search=native={}", link_dir.display());
     println!("cargo:rustc-link-lib=rime");
     if env::var("CARGO_FEATURE_SEPARATE_GEARS_LIB").is_ok() {
         println!("cargo:rustc-link-lib=rime-gears");
     }
 
     if target.contains("windows") {
-        if let Some(dll) = find_runtime_dll(&resolved.lib_dir) {
+        for dll in runtime_dlls(&resolved.lib_dir, &target)
+            .unwrap_or_else(|e| panic!("librime-sys: {}", e.message))
+        {
+            println!("cargo:rerun-if-changed={}", dll.display());
             deploy_runtime(&dll, &out_dir, &target);
         }
     }
@@ -143,14 +167,13 @@ fn declared_upstream_version(manifest_path: &Path) -> String {
     }
 }
 
-fn resolve(
-    manifest_dir: &Path,
-    out_dir: &Path,
-    target: &str,
-    version: &str,
-    upstream_version: &str,
-) -> Result<Resolved, Failure> {
-    // 1. Explicit environment variables always win (system package, custom build, wrapper crate...).
+fn resolve(manifest_dir: &Path, out_dir: &Path, target: &str) -> Result<Resolved, Failure> {
+    if let Some(root) = env::var_os("LIBRIME_SYS_SDK_DIR") {
+        let root = PathBuf::from(root);
+        return resolved_from_dist(&root, "explicit SDK", target)
+            .ok_or_else(|| Failure::fatal(format!("invalid librime SDK at {}", root.display())));
+    }
+    // Explicit environment variables always win (system package, custom build, wrapper crate...).
     let inc_env = env::var_os("LIBRIME_INCLUDE_DIR").or_else(|| env::var_os("RIME_INCLUDE_DIR"));
     let lib_env = env::var_os("LIBRIME_LIB_DIR").or_else(|| env::var_os("RIME_LIB_DIR"));
     if inc_env.is_some() || lib_env.is_some() {
@@ -171,7 +194,7 @@ fn resolve(
                 PathBuf::from("/usr/lib")
             }
         });
-        validate_dirs(&include_dir, &lib_dir).map_err(|e| {
+        validate_dirs(&include_dir, &lib_dir, target).map_err(|e| {
             Failure::fatal(format!(
                 "invalid librime directories from environment (LIBRIME_INCLUDE_DIR/RIME_INCLUDE_DIR={}, LIBRIME_LIB_DIR/RIME_LIB_DIR={}): {e}",
                 include_dir.display(),
@@ -185,61 +208,44 @@ fn resolve(
         });
     }
 
-    let mode = Mode::from_env()?;
-
-    if mode == Mode::Auto {
-        // A developer who already ran `cargo make` (or built librime manually) keeps using it.
-        let local_dist = manifest_dir.join("librime").join("dist");
-        if let Some(resolved) = resolved_from_dist(&local_dist, "local librime/dist") {
-            return Ok(resolved);
+    Mode::from_env()?;
+    let asset = asset_spec_for_target(target).ok_or_else(|| Failure::unavailable(format!(
+        "{RELEASE_TAG} has no prebuilt asset for {target}; provide an SDK with LIBRIME_SYS_SDK_DIR"
+    )))?;
+    provision_prebuilt(out_dir, target, asset)
+}
+fn validate_dirs(include_dir: &Path, lib_dir: &Path, target: &str) -> Result<(), String> {
+    for name in ["rime_api.h", "rime_levers_api.h"] {
+        let header = include_dir.join(name);
+        if !header.is_file() {
+            return Err(format!("missing header {}", header.display()));
         }
     }
-
-    // Only the official prebuilt release is used. There is deliberately no
-    // automatic build-from-source fallback; set LIBRIME_*_DIR explicitly to use
-    // a native librime that you built or installed yourself.
-    provision_prebuilt(out_dir, target, version, upstream_version)
-}
-
-fn validate_dirs(include_dir: &Path, lib_dir: &Path) -> Result<(), String> {
-    let header = include_dir.join("rime_api.h");
-    if !header.is_file() {
-        return Err(format!("missing header {}", header.display()));
-    }
-    if !lib_dir.is_dir() {
-        return Err(format!("missing library directory {}", lib_dir.display()));
-    }
-    let has_rime = fs::read_dir(lib_dir)
-        .map_err(|e| format!("cannot read {}: {e}", lib_dir.display()))?
-        .flatten()
-        .any(|entry| {
-            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            name.contains("rime")
-                && (name.ends_with(".lib")
-                    || name.ends_with(".dll")
-                    || name.ends_with(".a")
-                    || name.ends_with(".so")
-                    || name.contains(".so.")
-                    || name.contains(".dylib"))
-        });
-    if !has_rime {
+    let library = if target.ends_with("windows-msvc") {
+        "rime.lib"
+    } else if target.contains("windows") {
+        "librime.dll.a"
+    } else if target.ends_with("apple-darwin") {
+        "librime.dylib"
+    } else {
+        "librime.so"
+    };
+    if !lib_dir.join(library).is_file() {
         return Err(format!(
-            "no rime library file found in {}",
-            lib_dir.display()
+            "missing link library {}",
+            lib_dir.join(library).display()
         ));
     }
     Ok(())
 }
 
-fn resolved_from_dist(dist: &Path, origin: &str) -> Option<Resolved> {
+fn resolved_from_dist(dist: &Path, origin: &str, target: &str) -> Option<Resolved> {
     let include_dir = dist.join("include");
-    let mut lib_candidates = vec![dist.join("lib")];
-    lib_candidates.push(dist.join("lib64"));
-    for lib_dir in lib_candidates {
-        if validate_dirs(&include_dir, &lib_dir).is_ok() {
+    for lib_dir in [dist.join("lib"), dist.join("lib64")] {
+        if validate_dirs(&include_dir, &lib_dir, target).is_ok() {
             return Some(Resolved {
-                include_dir,
-                lib_dir,
+                include_dir: fs::canonicalize(&include_dir).ok()?,
+                lib_dir: fs::canonicalize(&lib_dir).ok()?,
                 origin: origin.to_owned(),
             });
         }
@@ -251,207 +257,126 @@ fn resolved_from_dist(dist: &Path, origin: &str) -> Option<Resolved> {
 enum ArchiveKind {
     SevenZ,
     TarBz2,
+    TarZst,
 }
 
+#[derive(Clone, Copy)]
 struct AssetSpec {
-    /// Suffix of the release asset name for this Rust target.
     suffix: &'static str,
     kind: ArchiveKind,
+    sha256: &'static str,
 }
 
 fn asset_spec_for_target(target: &str) -> Option<AssetSpec> {
-    let (suffix, kind) = match target {
-        "x86_64-pc-windows-msvc" => ("Windows-msvc-x64.7z", ArchiveKind::SevenZ),
-        "i686-pc-windows-msvc" => ("Windows-msvc-x86.7z", ArchiveKind::SevenZ),
-        "aarch64-pc-windows-msvc" => ("Windows-msvc-arm64.7z", ArchiveKind::SevenZ),
-        "x86_64-pc-windows-gnu" => ("Windows-mingw.tar.bz2", ArchiveKind::TarBz2),
-        "x86_64-apple-darwin" | "aarch64-apple-darwin" => {
-            ("macOS-universal.tar.bz2", ArchiveKind::TarBz2)
-        }
-        _ => return None,
-    };
-    Some(AssetSpec { suffix, kind })
-}
-
-struct AssetInfo {
-    name: String,
-    url: String,
-    sha256: Option<String>,
-}
-
-/// Release asset names and checksums for the version declared in
-/// `[package.metadata.librime] compatible-version`. Keeping them here means the
-/// default build never depends on the GitHub API (which is rate limited for
-/// unauthenticated callers). Update these digests together with the metadata
-/// version; a mismatch is caught by the SHA-256 check.
-fn pinned_asset(
-    version: &str,
-    upstream_version: &str,
-    target: &str,
-) -> Option<(String, &'static str)> {
-    if version != upstream_version {
-        return None;
-    }
-    let (name, sha256) = match target {
+    use ArchiveKind::*;
+    let (suffix, kind, sha256) = match target {
         "x86_64-pc-windows-msvc" => (
-            format!("rime-{version}-Windows-msvc-x64.7z"),
-            "a10f0adabbe4aff889ce9555f9ebea9857d2ce565e25246efe9c9d878d3cbad7",
+            "Windows-msvc-x64.7z",
+            SevenZ,
+            "724150c6876509064ca4ce0fbf1f06e23c7b3adbaffc0217b31f750ae0bfcdc3",
         ),
         "i686-pc-windows-msvc" => (
-            format!("rime-{version}-Windows-msvc-x86.7z"),
-            "ca1d010cad49205b31f0c13e0357f458cfd98cca47a65a65345a356c66009e0f",
+            "Windows-msvc-x86.7z",
+            SevenZ,
+            "3f7e77013d591327323e6e0c23b9da392a1fe5a04f6716d5be252cee9bb717b3",
         ),
         "aarch64-pc-windows-msvc" => (
-            format!("rime-{version}-Windows-msvc-arm64.7z"),
-            "6a34255ff65493c246d3c92e0c7ca188c63f89f35d54ad11cdd5dc7fd756ef49",
+            "Windows-msvc-arm64.7z",
+            SevenZ,
+            "ff223274fc1054c1f8e84ed4540b1f2bd44425d7c57ff45a36f96687b3df7ef0",
         ),
         "x86_64-pc-windows-gnu" => (
-            format!("rime-{version}-Windows-mingw.tar.bz2"),
-            "8624962e2e61b8736d8f107970cc416560ebdcd2c0c70b8ed2ff9b11bec176ee",
+            "Windows-mingw-x64.tar.bz2",
+            TarBz2,
+            "1f66a8c9a34bf71be2b69df69c0cbdfef1b8b98348fb11d7b10400960be0cfd2",
         ),
         "x86_64-apple-darwin" | "aarch64-apple-darwin" => (
-            format!("rime-{version}-macOS-universal.tar.bz2"),
-            "e82c4986b4efae96887d25097cbf712b6f47ab1cb27a36d4222dff9ff597568e",
+            "macOS-universal.tar.zst",
+            TarZst,
+            "304c4078922296dd725b1bf5ace7b541d76f5f3b87855a67f6a82191b73b7069",
         ),
         _ => return None,
     };
-    Some((name, sha256))
-}
-
-fn provision_prebuilt(
-    out_dir: &Path,
-    target: &str,
-    version: &str,
-    upstream_version: &str,
-) -> Result<Resolved, Failure> {
-    let spec = asset_spec_for_target(target).ok_or_else(|| {
-        Failure::unavailable(format!(
-            "upstream librime publishes no prebuilt binary for Rust target {target}"
-        ))
-    })?;
-
-    let cache_base = env::var_os("LIBRIME_SYS_CACHE_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| default_cache_dir(out_dir));
-    let dest_dir = cache_base
-        .join(safe_component(version))
-        .join(safe_component(target));
-
-    if let Some(resolved) = resolved_from_root(&dest_dir, "prebuilt cache") {
-        return Ok(resolved);
-    }
-
-    let asset = resolve_asset(version, target, &spec, upstream_version)?;
-
-    println!(
-        "cargo:warning=librime-sys: downloading prebuilt librime {} from {}",
-        asset.name, asset.url
-    );
-    let bytes = http_get(
-        &asset.url,
-        "application/octet-stream",
-        None,
-        MAX_DOWNLOAD_BYTES,
-    )
-    .map_err(|e| {
-        Failure::unavailable(format!("downloading {} failed: {}", asset.url, e.message))
-    })?;
-
-    let actual = sha256_hex(&bytes);
-    match asset.sha256.as_deref() {
-        Some(expected) => {
-            if !actual.eq_ignore_ascii_case(expected) {
-                return Err(Failure::fatal(format!(
-                    "checksum mismatch for {}: expected {expected}, got {actual}",
-                    asset.name
-                )));
-            }
-        }
-        None => {
-            println!(
-                "cargo:warning=librime-sys: release metadata had no SHA-256 digest for {}; relying on TLS authenticity",
-                asset.name
-            );
-        }
-    }
-
-    let parent = dest_dir.parent().expect("cache path has parent");
-    fs::create_dir_all(parent).map_err(|e| {
-        Failure::fatal(format!(
-            "cannot create cache directory {}: {e}",
-            parent.display()
-        ))
-    })?;
-    let partial_dir = parent.join(format!(
-        ".{}-{}.partial",
-        dest_dir.file_name().unwrap().to_string_lossy(),
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&partial_dir);
-    fs::create_dir_all(&partial_dir).map_err(|e| {
-        Failure::fatal(format!(
-            "cannot create staging directory {}: {e}",
-            partial_dir.display()
-        ))
-    })?;
-
-    let archive_path = partial_dir.join(&asset.name);
-    fs::write(&archive_path, &bytes).map_err(|e| {
-        Failure::unavailable(format!(
-            "cannot write downloaded archive {}: {e}",
-            archive_path.display()
-        ))
-    })?;
-    let extract_dir = partial_dir.join("extracted");
-    fs::create_dir_all(&extract_dir).map_err(|e| {
-        Failure::unavailable(format!(
-            "cannot create extraction directory {}: {e}",
-            extract_dir.display()
-        ))
-    })?;
-    if let Err(e) = extract_archive(&archive_path, &extract_dir, spec.kind) {
-        let _ = fs::remove_dir_all(&partial_dir);
-        return Err(e);
-    }
-    let _ = fs::remove_file(&archive_path);
-
-    if resolved_from_root(&extract_dir, "prebuilt").is_none() {
-        let _ = fs::remove_dir_all(&partial_dir);
-        return Err(Failure::unavailable(format!(
-            "archive {} did not contain dist/include and dist/lib",
-            asset.name
-        )));
-    }
-
-    if dest_dir.exists() {
-        // Another concurrent build finished first.
-        if let Some(resolved) = resolved_from_root(&dest_dir, "prebuilt cache") {
-            let _ = fs::remove_dir_all(&partial_dir);
-            return Ok(resolved);
-        }
-        let _ = fs::remove_dir_all(&dest_dir);
-    }
-    fs::rename(&extract_dir, &dest_dir).map_err(|e| {
-        Failure::unavailable(format!(
-            "cannot move extracted librime into {}: {e}",
-            dest_dir.display()
-        ))
-    })?;
-    let _ = fs::remove_dir_all(&partial_dir);
-
-    resolved_from_root(&dest_dir, "prebuilt").ok_or_else(|| {
-        Failure::unavailable(format!(
-            "extracted librime at {} is missing dist/include or dist/lib",
-            dest_dir.display()
-        ))
+    Some(AssetSpec {
+        suffix,
+        kind,
+        sha256,
     })
 }
 
-fn resolved_from_root(root: &Path, origin: &str) -> Option<Resolved> {
-    let mut resolved = resolved_from_dist(&root.join("dist"), origin)?;
-    resolved.include_dir = fs::canonicalize(&resolved.include_dir).ok()?;
-    resolved.lib_dir = fs::canonicalize(&resolved.lib_dir).ok()?;
-    Some(resolved)
+fn cache_base(out_dir: &Path) -> PathBuf {
+    env::var_os("LIBRIME_SYS_CACHE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_cache_dir(out_dir))
+}
+
+// Keep extraction/build and publication serial for a shared cache entry.
+fn lock_cache(dir: &Path) -> Result<File, Failure> {
+    fs::create_dir_all(dir).map_err(|e| {
+        Failure::fatal(format!(
+            "cannot create cache directory {}: {e}",
+            dir.display()
+        ))
+    })?;
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(".lock"))
+        .map_err(|e| Failure::fatal(format!("cannot open cache lock in {}: {e}", dir.display())))?;
+    lock.lock().map_err(|e| {
+        Failure::fatal(format!(
+            "cannot lock cache directory {}: {e}",
+            dir.display()
+        ))
+    })?;
+    Ok(lock)
+}
+
+fn provision_prebuilt(out_dir: &Path, target: &str, spec: AssetSpec) -> Result<Resolved, Failure> {
+    let cache = cache_base(out_dir)
+        .join("prebuilt")
+        .join(RELEASE_TAG)
+        .join(safe_component(target));
+    let _lock = lock_cache(&cache)?;
+    let dist = cache.join("dist");
+    if let Some(resolved) = resolved_from_dist(&dist, "fork release cache", target) {
+        return Ok(resolved);
+    }
+
+    let name = format!("rime-{RELEASE_TAG}-{}", spec.suffix);
+    let url = format!("https://github.com/{FORK_REPO}/releases/download/{RELEASE_TAG}/{name}");
+    println!("cargo:warning=librime-sys: downloading {name}");
+    let bytes = http_get(&url, "application/octet-stream", MAX_DOWNLOAD_BYTES)?;
+    let actual = sha256_hex(&bytes);
+    if actual != spec.sha256 {
+        return Err(Failure::fatal(format!(
+            "checksum mismatch for {name}: expected {}, got {actual}",
+            spec.sha256
+        )));
+    }
+    let stage = cache.join("staging");
+    let result = (|| {
+        fs::create_dir_all(&stage).map_err(|e| Failure::fatal(e.to_string()))?;
+        let archive = stage.join(&name);
+        fs::write(&archive, &bytes).map_err(|e| Failure::fatal(e.to_string()))?;
+        let extracted = stage.join("extracted");
+        fs::create_dir_all(&extracted).map_err(|e| Failure::fatal(e.to_string()))?;
+        extract_archive(&archive, &extracted, spec.kind)?;
+        let candidate = extracted.join("dist");
+        if resolved_from_dist(&candidate, "fork release", target).is_none() {
+            return Err(Failure::fatal(format!(
+                "{name} is missing the expected dist SDK"
+            )));
+        }
+        fs::rename(&candidate, &dist)
+            .map_err(|e| Failure::fatal(format!("cannot publish {}: {e}", dist.display())))?;
+        resolved_from_dist(&dist, "fork release", target)
+            .ok_or_else(|| Failure::fatal("could not resolve published SDK"))
+    })();
+    let _ = fs::remove_dir_all(&stage);
+    result
 }
 
 fn safe_component(value: &str) -> String {
@@ -472,94 +397,58 @@ fn safe_component(value: &str) -> String {
     }
 }
 
-fn resolve_asset(
-    version: &str,
-    target: &str,
-    spec: &AssetSpec,
-    upstream_version: &str,
-) -> Result<AssetInfo, Failure> {
-    if let Some((name, sha256)) = pinned_asset(version, upstream_version, target) {
-        return Ok(AssetInfo {
-            url: format!("https://github.com/{UPSTREAM_REPO}/releases/download/{version}/{name}"),
-            name,
-            sha256: Some(sha256.to_owned()),
-        });
-    }
-
-    let api = if version == "latest" {
-        format!("https://api.github.com/repos/{UPSTREAM_REPO}/releases/latest")
-    } else {
-        format!("https://api.github.com/repos/{UPSTREAM_REPO}/releases/tags/{version}")
+fn http_get(url: &str, accept: &str, limit: u64) -> Result<Vec<u8>, Failure> {
+    let primary = match http_get_ureq(url, accept, limit) {
+        Ok(bytes) => return Ok(bytes),
+        Err(error) => error,
     };
-    let token = env::var("GITHUB_TOKEN")
-        .or_else(|_| env::var("GH_TOKEN"))
-        .ok()
-        .filter(|t| !t.is_empty());
-    let body = http_get(
-        &api,
-        "application/vnd.github+json",
-        token.as_deref(),
-        4 * 1024 * 1024,
-    )
-    .map_err(|e| {
-        Failure::unavailable(format!(
-            "cannot query librime release metadata at {api}: {} (set GITHUB_TOKEN to avoid unauthenticated rate limits)",
-            e.message
-        ))
-    })?;
-    let json: serde_json::Value = serde_json::from_slice(&body)
-        .map_err(|e| Failure::unavailable(format!("invalid release metadata from {api}: {e}")))?;
-    let assets = json
-        .get("assets")
-        .and_then(|a| a.as_array())
-        .ok_or_else(|| {
-            let api_message = json
-                .get("message")
-                .and_then(|m| m.as_str())
-                .unwrap_or("response contains no assets");
-            Failure::unavailable(format!(
-                "cannot resolve librime release {version:?}: {api_message}"
-            ))
-        })?;
-
-    for asset in assets {
-        let Some(name) = asset.get("name").and_then(|n| n.as_str()) else {
-            continue;
-        };
-        if !name.starts_with("rime-")
-            || name.starts_with("rime-deps-")
-            || !name.ends_with(spec.suffix)
-        {
-            continue;
+    // Some networks configure protocol-specific proxies as well as ALL_PROXY.
+    // Optional curl honors that environment without altering proxy settings.
+    let output = std::process::Command::new("curl")
+        .args([
+            "--disable",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--location",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-redirs",
+            "10",
+            "--max-time",
+            "180",
+            "--max-filesize",
+            &limit.to_string(),
+            "-H",
+            &format!("Accept: {accept}"),
+            "-A",
+            USER_AGENT,
+            url,
+        ])
+        .output();
+    match output {
+        Ok(output) if output.status.success() && output.stdout.len() as u64 <= limit => {
+            Ok(output.stdout)
         }
-        let Some(url) = asset.get("browser_download_url").and_then(|u| u.as_str()) else {
-            continue;
-        };
-        let sha256 = asset
-            .get("digest")
-            .and_then(|d| d.as_str())
-            .and_then(|d| d.strip_prefix("sha256:"))
-            .map(str::to_owned);
-        return Ok(AssetInfo {
-            name: name.to_owned(),
-            url: url.to_owned(),
-            sha256,
-        });
+        Ok(output) => Err(Failure::unavailable(format!(
+            "{}; curl fallback failed: {}",
+            primary.message,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))),
+        Err(_) => Err(primary),
     }
-
-    Err(Failure::unavailable(format!(
-        "librime release {version:?} has no prebuilt asset matching *{}",
-        spec.suffix
-    )))
 }
 
-fn http_get(url: &str, accept: &str, token: Option<&str>, limit: u64) -> Result<Vec<u8>, Failure> {
+fn http_get_ureq(url: &str, accept: &str, limit: u64) -> Result<Vec<u8>, Failure> {
     #[cfg(not(windows))]
     {
         // ureq is built with rustls-no-provider, so install the ring provider once per process.
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
 
+    #[allow(unused_mut)]
     let mut builder = ureq::config::Config::builder()
         .timeout_global(Some(Duration::from_secs(180)))
         .max_redirects(10);
@@ -573,14 +462,10 @@ fn http_get(url: &str, accept: &str, token: Option<&str>, limit: u64) -> Result<
     }
     let config = builder.build();
     let agent = ureq::Agent::new_with_config(config);
-    let mut request = agent
+    let mut response = agent
         .get(url)
         .header("User-Agent", USER_AGENT)
-        .header("Accept", accept);
-    if let Some(token) = token {
-        request = request.header("Authorization", &format!("Bearer {token}"));
-    }
-    let mut response = request
+        .header("Accept", accept)
         .call()
         .map_err(|e| Failure::unavailable(e.to_string()))?;
     response
@@ -607,32 +492,77 @@ fn extract_archive(archive: &Path, dest: &Path, kind: ArchiveKind) -> Result<(),
         ArchiveKind::SevenZ => sevenz_rust2::decompress_file(archive, dest).map_err(|e| {
             Failure::unavailable(format!("cannot extract {}: {e}", archive.display()))
         }),
-        ArchiveKind::TarBz2 => {
+        ArchiveKind::TarBz2 | ArchiveKind::TarZst => {
             let file = File::open(archive).map_err(|e| {
                 Failure::unavailable(format!("cannot open {}: {e}", archive.display()))
             })?;
-            let decoder = bzip2::read::BzDecoder::new(file);
-            let mut tar = tar::Archive::new(decoder);
-            tar.unpack(dest).map_err(|e| {
+            let unpack = match kind {
+                ArchiveKind::TarBz2 => {
+                    tar::Archive::new(bzip2::read::BzDecoder::new(file)).unpack(dest)
+                }
+                ArchiveKind::TarZst => {
+                    let decoder = ruzstd::decoding::StreamingDecoder::new(file).map_err(|e| {
+                        Failure::unavailable(format!("cannot decode {}: {e}", archive.display()))
+                    })?;
+                    tar::Archive::new(decoder).unpack(dest)
+                }
+                ArchiveKind::SevenZ => unreachable!(),
+            };
+            unpack.map_err(|e| {
                 Failure::unavailable(format!("cannot extract {}: {e}", archive.display()))
             })
         }
     }
 }
 
-fn find_runtime_dll(lib_dir: &Path) -> Option<PathBuf> {
-    // MSVC/clang archives ship rime.dll; the MinGW archive ships librime.dll.
-    for name in ["rime.dll", "librime.dll"] {
-        let direct = lib_dir.join(name);
-        if direct.is_file() {
-            return Some(direct);
-        }
-        let in_bin = lib_dir.join("bin").join(name);
-        if in_bin.is_file() {
-            return Some(in_bin);
+fn runtime_dlls(lib_dir: &Path, target: &str) -> Result<Vec<PathBuf>, Failure> {
+    let primary = if target.ends_with("windows-msvc") {
+        "rime.dll"
+    } else {
+        "librime.dll"
+    };
+    let sibling_bin = lib_dir.parent().unwrap_or(lib_dir).join("bin");
+    let dirs = [sibling_bin, lib_dir.to_owned(), lib_dir.join("bin")];
+    let runtime_dir = dirs
+        .iter()
+        .find(|dir| dir.join(primary).is_file())
+        .ok_or_else(|| {
+            Failure::fatal(format!(
+                "missing {primary} beside or under {}",
+                lib_dir.display()
+            ))
+        })?;
+    let files = fs::read_dir(runtime_dir).map_err(|e| Failure::fatal(e.to_string()))?;
+    let mut dlls = vec![runtime_dir.join(primary)];
+    // The MinGW release also bundles compiler and dependency runtime DLLs.
+    if !target.ends_with("windows-msvc") {
+        for file in files {
+            let file = file.map_err(|e| Failure::fatal(e.to_string()))?.path();
+            if file.is_file()
+                && file
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("dll"))
+                && file.file_name() != Some(std::ffi::OsStr::new(primary))
+            {
+                dlls.push(file);
+            }
         }
     }
-    None
+    Ok(dlls)
+}
+
+#[cfg(unix)]
+fn unix_link_dir(lib_dir: &Path, out_dir: &Path) -> io::Result<PathBuf> {
+    let source = fs::canonicalize(lib_dir)?;
+    let link = out_dir.join("rime-sdk-lib");
+    match fs::read_link(&link) {
+        Ok(current) if current == source => return Ok(link),
+        Ok(_) => fs::remove_file(&link)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    std::os::unix::fs::symlink(source, &link)?;
+    Ok(link)
 }
 
 /// Locate `<target-dir>/<profile>` from `OUT_DIR`, tolerating both Cargo's
@@ -861,12 +791,7 @@ fn ensure_libclang(out_dir: &Path, host: &str) -> Result<PathBuf, String> {
     println!(
         "cargo:warning=librime-sys: downloading prebuilt libclang {LIBCLANG_VERSION} for build host {host}"
     );
-    let bytes = http_get(
-        spec.url,
-        "application/octet-stream",
-        None,
-        MAX_DOWNLOAD_BYTES,
-    )
+    let bytes = http_get(spec.url, "application/octet-stream", MAX_DOWNLOAD_BYTES)
     .map_err(|e| format!("downloading libclang failed: {}", e.message))?;
     let actual = sha256_hex(&bytes);
     if !actual.eq_ignore_ascii_case(spec.sha256) {

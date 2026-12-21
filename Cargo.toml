@@ -2,8 +2,8 @@
 name = "librime-sys"
 version = "0.5.0"
 edition = "2021"
-description = "Rust FFI bindings for librime with automatic prebuilt native library provisioning"
-repository = "https://github.com/lotem/librime-sys"
+description = "Rust FFI bindings for librime with automatic native library provisioning"
+repository = "https://github.com/kaitoulapin/librime-sys"
 readme = "README.md"
 keywords = ["rime", "ime", "ffi", "bindings"]
 categories = ["external-ffi-bindings", "api-bindings"]
@@ -12,7 +12,7 @@ links = "rime"
 
 [package.metadata.librime]
 # Upstream librime release these bindings and the default prebuilt assets target.
-compatible-version = "1.18.0"
+compatible-version = "1.19.0"
 
 [features]
 separate-gears-lib = []
@@ -20,7 +20,7 @@ separate-gears-lib = []
 [build-dependencies]
 bindgen = "0.73.2"
 bzip2 = "0.6.1"
-serde_json = "1.0.157"
+ruzstd = "0.9.1"
 sevenz-rust2 = { version = "0.29.0", default-features = false, features = ["util"] }
 sha2 = "0.11.3"
 tar = "0.4.47"
