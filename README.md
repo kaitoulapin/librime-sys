@@ -8,7 +8,7 @@ based on upstream 1.19.0.
 
 ```toml
 [dependencies]
-librime-sys = { package = "librime-sys-xbuild", version = "=0.5.0-xbuild.1" }
+librime-sys = { package = "librime-sys-xbuild", version = "=0.5.0-xbuild.2" }
 ```
 
 The dependency is still imported as `librime_sys` in Rust.

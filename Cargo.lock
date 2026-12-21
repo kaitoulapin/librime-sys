@@ -405,7 +405,7 @@ dependencies = [
 
 [[package]]
 name = "librime-sys-xbuild"
-version = "0.5.0-xbuild.1"
+version = "0.5.0-xbuild.2"
 dependencies = [
  "bindgen",
  "bzip2",
