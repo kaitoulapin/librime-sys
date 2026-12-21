@@ -797,6 +797,8 @@ fn ensure_libclang(out_dir: &Path, host: &str) -> Result<PathBuf, String> {
         .join("libclang")
         .join(LIBCLANG_VERSION)
         .join(safe_component(host));
+    let parent = dest_dir.parent().expect("libclang cache path has parent");
+    let _lock = lock_cache(parent).map_err(|e| e.message)?;
     let library_path = dest_dir.join(spec.library_file);
     if library_path
         .metadata()
@@ -811,7 +813,7 @@ fn ensure_libclang(out_dir: &Path, host: &str) -> Result<PathBuf, String> {
         "cargo:warning=librime-sys: downloading prebuilt libclang {LIBCLANG_VERSION} for build host {host}"
     );
     let bytes = http_get(spec.url, "application/octet-stream", MAX_DOWNLOAD_BYTES)
-    .map_err(|e| format!("downloading libclang failed: {}", e.message))?;
+        .map_err(|e| format!("downloading libclang failed: {}", e.message))?;
     let actual = sha256_hex(&bytes);
     if !actual.eq_ignore_ascii_case(spec.sha256) {
         return Err(format!(
@@ -820,9 +822,6 @@ fn ensure_libclang(out_dir: &Path, host: &str) -> Result<PathBuf, String> {
         ));
     }
 
-    let parent = dest_dir.parent().expect("libclang cache path has parent");
-    fs::create_dir_all(parent)
-        .map_err(|e| format!("cannot create cache directory {}: {e}", parent.display()))?;
     let partial_dir = parent.join(format!(
         ".{}-{}.partial",
         dest_dir.file_name().unwrap().to_string_lossy(),
@@ -867,20 +866,10 @@ fn ensure_libclang(out_dir: &Path, host: &str) -> Result<PathBuf, String> {
         ));
     }
 
-    if dest_dir.exists() {
-        let _ = fs::remove_dir_all(&partial_dir);
-        if library_path.is_file() {
-            return Ok(dest_dir);
-        }
-        let _ = fs::remove_dir_all(&dest_dir);
-    }
-    if let Err(e) = fs::rename(&partial_dir, &dest_dir) {
-        let _ = fs::remove_dir_all(&partial_dir);
-        return Err(format!(
-            "cannot move extracted libclang into {}: {e}",
-            dest_dir.display()
-        ));
-    }
+    let publish = fs::create_dir_all(&dest_dir)
+        .and_then(|_| fs::rename(partial_dir.join(spec.library_file), &library_path));
+    let _ = fs::remove_dir_all(&partial_dir);
+    publish.map_err(|e| format!("cannot install libclang into {}: {e}", dest_dir.display()))?;
     Ok(dest_dir)
 }
 fn generate_bindings(
@@ -903,6 +892,26 @@ fn generate_bindings(
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()));
     if target != env::var("HOST").unwrap_or_default() {
         builder = builder.clang_arg(format!("--target={target}"));
+    } else if target.contains("-linux-") {
+        // The libclang wheel contains the shared library, not Clang's
+        // resource headers. On a minimal native Linux setup use the C
+        // compiler's headers only as a fallback after Clang's own search.
+        println!("cargo:rerun-if-env-changed=CC");
+        let cc = env::var_os("CC").unwrap_or_else(|| "cc".into());
+        if let Ok(output) = std::process::Command::new(cc)
+            .arg("-print-file-name=include")
+            .output()
+        {
+            if output.status.success() {
+                let path = String::from_utf8_lossy(&output.stdout);
+                let path = Path::new(path.trim());
+                if path.is_absolute() && path.join("stddef.h").is_file() {
+                    builder = builder
+                        .clang_arg("-idirafter")
+                        .clang_arg(path.to_string_lossy());
+                }
+            }
+        }
     }
     let bindings = builder.generate().map_err(|e| format!("{e}"))?;
     let out_path = out_dir.join("bindings.rs");
