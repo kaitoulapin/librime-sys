@@ -13,27 +13,38 @@ based on upstream 1.19.0.
 | Windows MSVC x64, x86, ARM64 | Matching MSVC release archive |
 | Windows GNU x64 | MinGW x64 release archive |
 | macOS x64 or ARM64 | Universal release archive |
-| Other targets, including Linux | Supply an SDK with LIBRIME_SYS_SDK_DIR |
+| Other targets, including Linux | Build the pinned release tag with Xmake, where supported |
 
 Downloads are checked against pinned SHA-256 digests. A failed download or checksum
 does not trigger a source build. Release archives are unpacked in Rust (7z,
-tar.bz2, or tar.zst); no external extractor is needed. The release cache is shared across Cargo profiles.
+tar.bz2, or tar.zst); no external extractor is needed. The release and source
+caches are separate and are shared across Cargo profiles.
 
-Targets without a release archive need a supplied SDK.
+Source mode needs Git, system Xmake 3.1+, and a C/C++ toolchain. It clones
+the pinned tag, confirms the exact Git commit, and installs a shared Release SDK
+with Lua, Octagram and Predict merged. The native profile is independent of
+Cargo's Debug/Release selection. By default Xmake's files stay in the Cargo cache;
+explicit XMAKE_GLOBALDIR and XMAKE_TMPDIR settings are honored. Non-native targets and Linux musl builds need
+a matching Xmake toolchain or a supplied SDK; Apple-to-Apple cross builds use
+Xcode. Source cache entries distinguish host, target, toolchain name and library
+layout. When replacing a toolchain under the same name, use a fresh cache.
 
 ## Overrides
 
 | Variable | Meaning |
 |---|---|
-| `LIBRIME_SYS_MODE` | `auto` (default), `prebuilt` (fail if the tag has no archive). |
+| `LIBRIME_SYS_MODE` | `auto` (default), `prebuilt` (fail if the tag has no archive), or `source` (skip the archive even when available). |
 | `LIBRIME_SYS_SDK_DIR` | Use a preinstalled SDK prefix containing `include`, `lib` (or `lib64`) and, on Windows, `bin`. Takes precedence over automatic selection. |
 | `LIBRIME_INCLUDE_DIR`, `LIBRIME_LIB_DIR` | Explicit header and library dirs; the older `RIME_INCLUDE_DIR` / `RIME_LIB_DIR` aliases are also accepted. Set both if not using an SDK prefix. |
+| `LIBRIME_SYS_XMAKE` | Path to the Xmake executable for source builds, default `xmake`. |
+| `LIBRIME_SYS_XMAKE_TOOLCHAIN` | Optional toolchain name passed to Xmake, for targets that require a separate toolchain. |
 | `LIBRIME_SYS_CACHE_DIR` | Override the default cache under Cargo's target directory. |
 | `LIBCLANG_PATH` | Explicit host libclang directory; otherwise use the pinned host wheel download where available. |
 
 `LIBRIME_VERSION`, if set, must match the pinned fork tag. To enforce the
 selected track, unset any explicit SDK or library directory overrides. The
-`separate-gears-lib` feature requires a split SDK; provide such an SDK explicitly.
+`separate-gears-lib` feature requires a split SDK; use source mode on Unix or
+provide such an SDK explicitly.
 
 ## Linking and runtime
 

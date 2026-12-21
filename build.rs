@@ -6,6 +6,7 @@ use std::time::Duration;
 
 const FORK_REPO: &str = "kaitoulapin/librime";
 const RELEASE_TAG: &str = "1.19.0-xbuild.1";
+const SOURCE_REV: &str = "a14c7568dc66f509bfc7da290c980c49d29f137d";
 const USER_AGENT: &str = concat!("librime-sys/", env!("CARGO_PKG_VERSION"));
 const MAX_DOWNLOAD_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -32,6 +33,7 @@ impl Failure {
 enum Mode {
     Auto,
     Prebuilt,
+    Source,
 }
 
 impl Mode {
@@ -40,8 +42,9 @@ impl Mode {
             Ok(value) => match value.to_ascii_lowercase().as_str() {
                 "auto" | "" => Ok(Self::Auto),
                 "prebuilt" | "download" => Ok(Self::Prebuilt),
+                "source" => Ok(Self::Source),
                 other => Err(Failure::fatal(format!(
-                    "unknown LIBRIME_SYS_MODE={other:?} (expected auto or prebuilt)"
+                    "unknown LIBRIME_SYS_MODE={other:?} (expected auto, prebuilt or source)"
                 ))),
             },
             Err(_) => Ok(Self::Auto),
@@ -63,6 +66,8 @@ fn main() {
         "RIME_LIB_DIR",
         "LIBRIME_VERSION",
         "LIBRIME_SYS_SDK_DIR",
+        "LIBRIME_SYS_XMAKE",
+        "LIBRIME_SYS_XMAKE_TOOLCHAIN",
         "LIBRIME_SYS_MODE",
         "LIBRIME_SYS_CACHE_DIR",
         "LIBCLANG_PATH",
@@ -70,8 +75,10 @@ fn main() {
     ] {
         println!("cargo:rerun-if-env-changed={name}");
     }
+    println!("cargo:rerun-if-env-changed=PATH");
     for file in [
         "build.rs",
+        "build_support/source.rs",
         "wrapper.h",
         "include/keycodes.h",
         "include/modifiers.h",
@@ -208,12 +215,17 @@ fn resolve(manifest_dir: &Path, out_dir: &Path, target: &str) -> Result<Resolved
         });
     }
 
-    Mode::from_env()?;
-    let asset = asset_spec_for_target(target).ok_or_else(|| Failure::unavailable(format!(
-        "{RELEASE_TAG} has no prebuilt asset for {target}; provide an SDK with LIBRIME_SYS_SDK_DIR"
-    )))?;
-    provision_prebuilt(out_dir, target, asset)
+    let mode = Mode::from_env()?;
+
+    match (mode, asset_spec_for_target(target)) {
+        (Mode::Source, _) | (Mode::Auto, None) => provision_source(out_dir, target),
+        (_, Some(asset)) => provision_prebuilt(out_dir, target, asset),
+        (Mode::Prebuilt, None) => Err(Failure::unavailable(format!(
+            "{RELEASE_TAG} has no prebuilt asset for {target}; use auto or source mode"
+        ))),
+    }
 }
+
 fn validate_dirs(include_dir: &Path, lib_dir: &Path, target: &str) -> Result<(), String> {
     for name in ["rime_api.h", "rime_levers_api.h"] {
         let header = include_dir.join(name);
@@ -378,6 +390,10 @@ fn provision_prebuilt(out_dir: &Path, target: &str, spec: AssetSpec) -> Result<R
     let _ = fs::remove_dir_all(&stage);
     result
 }
+
+#[path = "build_support/source.rs"]
+mod source;
+use source::provision_source;
 
 fn safe_component(value: &str) -> String {
     let cleaned: String = value
