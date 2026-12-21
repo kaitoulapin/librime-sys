@@ -59,6 +59,39 @@ selected track, unset any explicit SDK or library directory overrides. The
 `separate-gears-lib` feature requires a split SDK; use source mode on Unix or
 provide such an SDK explicitly.
 
+### Experimental static link (Linux GNU x64 and Windows MSVC x64)
+
+Set `LIBRIME_SYS_LINK=static`. On Windows MSVC, enable Rust's static CRT to match the SDK built with /MT.
+The default remains
+shared. Static mode builds the pinned Xmake source with the three merged plugins
+and does not stage DLLs; the released SDK downloads are shared-only.
+
+```powershell
+$env:LIBRIME_SYS_LINK = 'static'
+$env:RUSTFLAGS = '-C target-feature=+crt-static'
+cargo build --target x86_64-pc-windows-msvc
+```
+
+On Linux GNU x64, the native Rime archives are static but glibc and libstdc++
+remain dynamic. Do not enable `+crt-static` for this mode:
+
+```sh
+LIBRIME_SYS_LINK=static cargo build --target x86_64-unknown-linux-gnu
+```
+
+The Rust rlib does not bundle another copy of the native archives. Keep the
+SDK in place until you finish linking the final application.
+
+To consume an existing SDK instead, set `LIBRIME_SYS_SDK_DIR` to a managed
+Xmake static install prefix with the bundled dependency archives and CMake
+metadata. Static mode does not support `separate-gears-lib`. Rime schemas and
+OpenCC data are still runtime data, not embedded in the executable.
+
+If a clean Windows build hits CMake path-length limits, set
+`LIBRIME_SYS_CACHE_DIR` to a shorter absolute path. In this checkout, pointing
+it at the existing `target/librime-sys-cache` also lets this explicit-target
+build reuse Xmake dependency packages from prior native builds.
+
 ## Linking and runtime
 
 Bindgen generates bindings for Cargo's target from the selected SDK's public C

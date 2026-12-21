@@ -1,7 +1,7 @@
 //! Build the same pinned fork revision when a release archive does not exist.
 use super::{
-    cache_base, lock_cache, resolved_from_dist, Failure, Resolved, FORK_REPO, RELEASE_TAG,
-    SOURCE_REV,
+    cache_base, lock_cache, resolved_from_dist, resolved_static_from_dist, Failure, Resolved,
+    FORK_REPO, RELEASE_TAG, SOURCE_REV,
 };
 use std::env;
 use std::path::Path;
@@ -87,7 +87,11 @@ pub(super) fn run(command: &mut Command, stage: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-pub(super) fn provision_source(out_dir: &Path, target: &str) -> Result<Resolved, Failure> {
+pub(super) fn provision_source(
+    out_dir: &Path,
+    target: &str,
+    static_link: bool,
+) -> Result<Resolved, Failure> {
     let host = env::var("HOST").unwrap_or_default();
     let native = native_target(target).ok_or_else(|| {
         Failure::fatal(format!(
@@ -107,7 +111,13 @@ pub(super) fn provision_source(out_dir: &Path, target: &str) -> Result<Resolved,
     }
     let toolchain = toolchain_override.as_deref().or(native.toolchain);
     let separate = env::var_os("CARGO_FEATURE_SEPARATE_GEARS_LIB").is_some();
-    let layout = if separate { "split" } else { "shared" };
+    let layout = if static_link {
+        "static"
+    } else if separate {
+        "split"
+    } else {
+        "shared"
+    };
     let key = super::sha256_hex(
         format!("{RELEASE_TAG}\n{SOURCE_REV}\n{host}\n{target}\n{toolchain:?}\n{layout}")
             .as_bytes(),
@@ -117,7 +127,12 @@ pub(super) fn provision_source(out_dir: &Path, target: &str) -> Result<Resolved,
         .map_err(|e| Failure::fatal(e.to_string()))?;
     let _lock = lock_cache(&cache)?;
     let dist = cache.join("dist");
-    if let Some(resolved) = resolved_from_dist(&dist, "fork source cache", target) {
+    let resolve_sdk = if static_link {
+        resolved_static_from_dist
+    } else {
+        resolved_from_dist
+    };
+    if let Some(resolved) = resolve_sdk(&dist, "fork source cache", target) {
         return Ok(resolved);
     }
 
@@ -191,7 +206,11 @@ pub(super) fn provision_source(out_dir: &Path, target: &str) -> Result<Resolved,
         "-m",
         "release",
         "--deps=managed",
-        "--library=shared",
+        if static_link {
+            "--library=static"
+        } else {
+            "--library=shared"
+        },
         "--tests=n",
         "--tools=n",
         "--merged_plugins=y",
@@ -214,13 +233,13 @@ pub(super) fn provision_source(out_dir: &Path, target: &str) -> Result<Resolved,
         xmake().args(["install", "-y", "-o"]).arg(&staging),
         "install librime SDK",
     )?;
-    if resolved_from_dist(&staging, "fork source", target).is_none() {
+    if resolve_sdk(&staging, "fork source", target).is_none() {
         return Err(Failure::fatal(
             "Xmake did not install the expected librime SDK",
         ));
     }
     std::fs::rename(&staging, &dist)
         .map_err(|e| Failure::fatal(format!("cannot publish {}: {e}", dist.display())))?;
-    resolved_from_dist(&dist, "fork source", target)
+    resolve_sdk(&dist, "fork source", target)
         .ok_or_else(|| Failure::fatal("could not resolve locally built librime SDK"))
 }

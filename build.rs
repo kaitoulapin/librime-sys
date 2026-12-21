@@ -70,6 +70,7 @@ fn main() {
         "LIBRIME_SYS_XMAKE",
         "LIBRIME_SYS_XMAKE_TOOLCHAIN",
         "LIBRIME_SYS_MODE",
+        "LIBRIME_SYS_LINK",
         "LIBRIME_SYS_CACHE_DIR",
         "LIBCLANG_PATH",
         "BINDGEN_EXTRA_CLANG_ARGS",
@@ -121,7 +122,16 @@ fn main() {
         );
     }
 
-    let resolved = match resolve(&manifest_dir, &out_dir, &target) {
+    let static_link = match env::var("LIBRIME_SYS_LINK").as_deref() {
+        Ok("static") => true,
+        Ok("shared" | "") | Err(env::VarError::NotPresent) => false,
+        other => panic!("librime-sys: invalid LIBRIME_SYS_LINK={other:?}; use shared or static"),
+    };
+    let resolved = match if static_link {
+        resolve_static(&out_dir, &target)
+    } else {
+        resolve(&manifest_dir, &out_dir, &target)
+    } {
         Ok(resolved) => resolved,
         Err(failure) => panic!("librime-sys: {}", failure.message),
     };
@@ -144,19 +154,37 @@ fn main() {
     // Cargo only adds build-output paths to the test/run loader environment.
     // A symlink gives it a stable path under OUT_DIR without copying the SDK.
     #[cfg(unix)]
-    let link_dir = if target.contains("windows") {
+    let link_dir = if static_link || target.contains("windows") {
         link_dir
     } else {
         unix_link_dir(&link_dir, &out_dir)
             .unwrap_or_else(|e| panic!("librime-sys: cannot stage the Unix runtime path: {e}"))
     };
     println!("cargo:rustc-link-search=native={}", link_dir.display());
-    println!("cargo:rustc-link-lib=rime");
+    if static_link {
+        let dependencies = link_dir.join("rime-deps");
+        println!("cargo:rustc-link-search=native={}", dependencies.display());
+        println!("cargo:rustc-link-lib=static:-bundle=rime");
+        for (archive, name) in
+            static_sdk_links(&link_dir, &target).unwrap_or_else(|err| panic!("librime-sys: {err}"))
+        {
+            if archive {
+                println!("cargo:rustc-link-lib=static:-bundle={name}");
+            } else {
+                println!("cargo:rustc-link-lib=dylib={name}");
+            }
+        }
+        if target == "x86_64-unknown-linux-gnu" {
+            println!("cargo:rustc-link-lib=dylib=stdc++");
+        }
+    } else {
+        println!("cargo:rustc-link-lib=rime");
+    }
     if env::var("CARGO_FEATURE_SEPARATE_GEARS_LIB").is_ok() {
         println!("cargo:rustc-link-lib=rime-gears");
     }
 
-    if target.contains("windows") {
+    if !static_link && target.contains("windows") {
         for dll in runtime_dlls(&resolved.lib_dir, &target)
             .unwrap_or_else(|e| panic!("librime-sys: {}", e.message))
         {
@@ -236,12 +264,141 @@ fn resolve(manifest_dir: &Path, out_dir: &Path, target: &str) -> Result<Resolved
     let mode = Mode::from_env()?;
 
     match (mode, asset_spec_for_target(target)) {
-        (Mode::Source, _) | (Mode::Auto, None) => provision_source(out_dir, target),
+        (Mode::Source, _) | (Mode::Auto, None) => provision_source(out_dir, target, false),
         (_, Some(asset)) => provision_prebuilt(out_dir, target, asset),
         (Mode::Prebuilt, None) => Err(Failure::unavailable(format!(
             "{RELEASE_TAG} has no prebuilt asset for {target}; use auto or source mode"
         ))),
     }
+}
+
+fn resolve_static(out_dir: &Path, target: &str) -> Result<Resolved, Failure> {
+    if !matches!(
+        target,
+        "x86_64-pc-windows-msvc" | "x86_64-unknown-linux-gnu"
+    ) {
+        return Err(Failure::fatal(
+            "experimental static linking supports Windows MSVC x64 or Linux GNU x64",
+        ));
+    }
+    if env::var_os("CARGO_FEATURE_SEPARATE_GEARS_LIB").is_some() {
+        return Err(Failure::fatal(
+            "static linking cannot be combined with separate-gears-lib",
+        ));
+    }
+    let features = env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default();
+    if target.ends_with("windows-msvc")
+        && !features.split(',').any(|feature| feature == "crt-static")
+    {
+        return Err(Failure::fatal(
+            "the static SDK uses /MT; enable Rust -C target-feature=+crt-static",
+        ));
+    }
+    if let Some(root) = env::var_os("LIBRIME_SYS_SDK_DIR") {
+        let root = PathBuf::from(root);
+        return resolved_static_from_dist(&root, "explicit static SDK", target).ok_or_else(|| {
+            Failure::fatal(format!("invalid static librime SDK at {}", root.display()))
+        });
+    }
+    if [
+        "LIBRIME_INCLUDE_DIR",
+        "RIME_INCLUDE_DIR",
+        "LIBRIME_LIB_DIR",
+        "RIME_LIB_DIR",
+    ]
+    .iter()
+    .any(|var| env::var_os(var).is_some())
+    {
+        return Err(Failure::fatal("static linking needs a complete Xmake SDK; set LIBRIME_SYS_SDK_DIR instead of separate paths"));
+    }
+    if Mode::from_env()? == Mode::Prebuilt {
+        return Err(Failure::fatal("the pinned release archives contain shared libraries only; use auto or source for static linking"));
+    }
+    provision_source(out_dir, target, true)
+}
+
+fn resolved_static_from_dist(dist: &Path, origin: &str, target: &str) -> Option<Resolved> {
+    let config = fs::read_to_string(dist.join("share/cmake/rime/RimeConfig.cmake")).ok()?;
+    if !config
+        .lines()
+        .any(|line| line.trim() == "add_library(Rime::Rime STATIC IMPORTED)")
+        || (target.ends_with("windows-msvc") && !config.contains("COMPILE_LANGUAGE:C,CXX>:/MT>"))
+    {
+        return None;
+    }
+    let resolved = if target.ends_with("windows-msvc") {
+        resolved_from_dist(dist, origin, target)?
+    } else {
+        let include_dir = dist.join("include");
+        if !["rime_api.h", "rime_levers_api.h"]
+            .iter()
+            .all(|name| include_dir.join(name).is_file())
+        {
+            return None;
+        }
+        let lib_dir = [dist.join("lib"), dist.join("lib64")]
+            .into_iter()
+            .find(|dir| dir.join("librime.a").is_file())?;
+        Resolved {
+            include_dir: fs::canonicalize(include_dir).ok()?,
+            lib_dir: fs::canonicalize(lib_dir).ok()?,
+            origin: origin.to_owned(),
+        }
+    };
+    static_sdk_links(&resolved.lib_dir, target).ok()?;
+    Some(resolved)
+}
+
+// Consume the link interface of the pinned Xmake SDK. Its grammar is a
+// semicolon-delimited list of bundled archive names and bare system libraries.
+fn static_sdk_links(lib_dir: &Path, target: &str) -> Result<Vec<(bool, String)>, String> {
+    let root = lib_dir.parent().ok_or("missing SDK prefix")?;
+    let config = fs::read_to_string(root.join("share/cmake/rime/RimeConfig.cmake"))
+        .map_err(|err| err.to_string())?;
+    let libs = config
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("INTERFACE_LINK_LIBRARIES \"")?
+                .strip_suffix('"')
+        })
+        .ok_or("missing static SDK link interface")?;
+    let mut links = Vec::new();
+    for entry in libs.split(';') {
+        let archive = [
+            "${_rime_prefix}/lib/rime-deps/",
+            "${_rime_prefix}/lib64/rime-deps/",
+        ]
+        .iter()
+        .find_map(|prefix| entry.strip_prefix(prefix));
+        let name = match archive {
+            Some(file) => if target.ends_with("windows-msvc") {
+                file.strip_suffix(".lib")
+            } else {
+                file.strip_prefix("lib")
+                    .and_then(|name| name.strip_suffix(".a"))
+            }
+            .ok_or("invalid static archive name")?,
+            None => entry.strip_suffix(".lib").unwrap_or(entry),
+        };
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|ch| ch.is_ascii_alphanumeric() || b"_-.".contains(&ch))
+        {
+            return Err(format!("unrecognized static SDK link entry: {entry}"));
+        }
+        if let Some(file) = archive {
+            if !lib_dir.join("rime-deps").join(file).is_file() {
+                return Err(format!("missing SDK dependency archive: {file}"));
+            }
+        }
+        links.push((archive.is_some(), name.to_owned()));
+    }
+    if !links.iter().any(|(archive, _)| *archive) {
+        return Err("the static SDK must bundle its dependency archives".to_owned());
+    }
+    Ok(links)
 }
 
 fn validate_dirs(include_dir: &Path, lib_dir: &Path, target: &str) -> Result<(), String> {
