@@ -176,6 +176,9 @@ mod tests {
             test_traits.distribution_code_name = c"test".as_ptr();
             test_traits.distribution_version = c"0.1".as_ptr();
             test_traits.app_name = c"test".as_ptr();
+            // An empty log directory disables file logging; NULL can fall back to CWD.
+            test_traits.log_dir = c"".as_ptr();
+            test_traits.min_log_level = RimeLogLevel_RIME_LOG_WARNING as _;
             test_traits.modules = std::ptr::null_mut();
             let setup = setup.unwrap();
             setup(&mut test_traits);
