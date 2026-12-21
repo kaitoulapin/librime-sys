@@ -60,6 +60,7 @@ struct Resolved {
 
 fn main() {
     for name in [
+        "DOCS_RS",
         "LIBRIME_INCLUDE_DIR",
         "RIME_INCLUDE_DIR",
         "LIBRIME_LIB_DIR",
@@ -96,6 +97,23 @@ fn main() {
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let target = env::var("TARGET").unwrap();
+    println!("cargo:rustc-env=LIBRIME_COMPATIBLE_VERSION={upstream_version}");
+
+    // docs.rs cannot provision a native SDK. Document the pinned ABI for
+    // its Linux x86_64 target without downloading anything or linking librime.
+    if matches!(env::var("DOCS_RS").as_deref(), Ok("1")) {
+        assert_eq!(
+            target, "x86_64-unknown-linux-gnu",
+            "librime-sys: no docs.rs bindings snapshot for {target}"
+        );
+        let snapshot = manifest_dir.join("doc-bindings/x86_64-unknown-linux-gnu.rs");
+        println!("cargo:rerun-if-changed={}", snapshot.display());
+        fs::copy(&snapshot, out_dir.join("bindings.rs"))
+            .unwrap_or_else(|e| panic!("librime-sys: cannot stage {}: {e}", snapshot.display()));
+        println!("cargo:librime_bindings=docs-snapshot");
+        return;
+    }
+
     if let Ok(version) = env::var("LIBRIME_VERSION") {
         assert_eq!(
             version, RELEASE_TAG,
@@ -111,7 +129,6 @@ fn main() {
     println!("cargo:librime_origin={}", resolved.origin);
     println!("cargo:librime_upstream_version={upstream_version}");
     println!("cargo:librime_version={RELEASE_TAG}");
-    println!("cargo:rustc-env=LIBRIME_COMPATIBLE_VERSION={upstream_version}");
     println!("cargo:include={}", resolved.include_dir.display());
     if let Some(root) = resolved.lib_dir.parent() {
         println!("cargo:sdk_root={}", root.display());

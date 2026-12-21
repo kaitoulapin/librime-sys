@@ -37,3 +37,7 @@ ureq = { version = "3.6.0", default-features = false, features = ["native-tls"] 
 [target."cfg(not(windows))".build-dependencies]
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+
+[package.metadata.docs.rs]
+default-target = "x86_64-unknown-linux-gnu"
+targets = []
