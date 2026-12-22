@@ -1,14 +1,14 @@
 # librime-sys-xbuild
 
 Rust FFI bindings for [librime](https://github.com/rime/librime). The default SDK is
-[kaitoulapin/librime 1.19.0-xbuild.1](https://github.com/kaitoulapin/librime/releases/tag/1.19.0-xbuild.1),
+[kaitoulapin/librime 1.19.0-xbuild.2](https://github.com/kaitoulapin/librime/releases/tag/1.19.0-xbuild.2),
 based on upstream 1.19.0.
 
 ## Cargo dependency
 
 ```toml
 [dependencies]
-librime-sys = { package = "librime-sys-xbuild", version = "=0.5.0-xbuild.4" }
+librime-sys = { package = "librime-sys-xbuild", version = "=0.5.0-xbuild.5" }
 ```
 
 The dependency is still imported as `librime_sys` in Rust.

@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const FORK_REPO: &str = "kaitoulapin/librime";
-const RELEASE_TAG: &str = "1.19.0-xbuild.1";
-const SOURCE_REV: &str = "a14c7568dc66f509bfc7da290c980c49d29f137d";
+const RELEASE_TAG: &str = "1.19.0-xbuild.2";
+const SOURCE_REV: &str = "8963dc897d5b0398bf2a5979c0f27197df8f5343";
 const USER_AGENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
 const MAX_DOWNLOAD_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -460,27 +460,27 @@ fn asset_spec_for_target(target: &str) -> Option<AssetSpec> {
         "x86_64-pc-windows-msvc" => (
             "Windows-msvc-x64.7z",
             SevenZ,
-            "724150c6876509064ca4ce0fbf1f06e23c7b3adbaffc0217b31f750ae0bfcdc3",
+            "093e01b0e64b74612832fd232af2264bc0732258717500253b1e77a8d6fd9093",
         ),
         "i686-pc-windows-msvc" => (
             "Windows-msvc-x86.7z",
             SevenZ,
-            "3f7e77013d591327323e6e0c23b9da392a1fe5a04f6716d5be252cee9bb717b3",
+            "71e1e35202aa191e31cf96a37bff95e82a1d7f3062677f71ab27bae011d7fdb7",
         ),
         "aarch64-pc-windows-msvc" => (
             "Windows-msvc-arm64.7z",
             SevenZ,
-            "ff223274fc1054c1f8e84ed4540b1f2bd44425d7c57ff45a36f96687b3df7ef0",
+            "f5b1dddf844ebe4376c96ff5d8c8e29e306fb9cf2b1f661bcca5a62bcfa17fe5",
         ),
         "x86_64-pc-windows-gnu" => (
             "Windows-mingw-x64.tar.bz2",
             TarBz2,
-            "1f66a8c9a34bf71be2b69df69c0cbdfef1b8b98348fb11d7b10400960be0cfd2",
+            "0aaf5f6072ccc553f5aedc75cbda118974fb3aa1e581a76d55df46456e860d23",
         ),
         "x86_64-apple-darwin" | "aarch64-apple-darwin" => (
             "macOS-universal.tar.zst",
             TarZst,
-            "304c4078922296dd725b1bf5ace7b541d76f5f3b87855a67f6a82191b73b7069",
+            "f1da692585322eb846dbe53948c8757c9786918a90fd85b0f5cd60f3c08d914e",
         ),
         _ => return None,
     };
