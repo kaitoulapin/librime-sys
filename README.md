@@ -122,3 +122,9 @@ For standalone Unix executables, package the runtime libraries yourself and
 set a relative executable runpath (e.g. `$ORIGIN` on Linux and FreeBSD
 or `@loader_path` on macOS if the libraries are next to the executable).
 The sys crate intentionally does not impose a runpath on downstream executables.
+
+## Acknowledgements
+
+This project is derived from [librime-sys](https://github.com/lotem/librime-sys), originally written by [Chen Gong (lotem)](https://github.com/lotem) and developed by the RIME community.
+Thanks to the original author and all upstream contributors.
+The original BSD-3-Clause license and RIME Developers copyright notice are retained.
