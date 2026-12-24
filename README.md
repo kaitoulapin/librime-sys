@@ -47,6 +47,7 @@ layout. When replacing a toolchain under the same name, use a fresh cache.
 | Variable | Meaning |
 |---|---|
 | `LIBRIME_SYS_MODE` | `auto` (default), `prebuilt` (fail if the tag has no archive), or `source` (skip the archive even when available). |
+| `LIBRIME_SYS_SOURCE_REF` | Explicit librime fork branch, tag, or full Git commit SHA. Selects source mode and builds the resolved immutable commit. |
 | `LIBRIME_SYS_SDK_DIR` | Use a preinstalled SDK prefix containing `include`, `lib` (or `lib64`) and, on Windows, `bin`. Takes precedence over automatic selection. |
 | `LIBRIME_INCLUDE_DIR`, `LIBRIME_LIB_DIR` | Explicit header and library dirs; the older `RIME_INCLUDE_DIR` / `RIME_LIB_DIR` aliases are also accepted. Set both if not using an SDK prefix. |
 | `LIBRIME_SYS_XMAKE` | Path to the Xmake executable for source builds, default `xmake`. |
@@ -58,6 +59,43 @@ layout. When replacing a toolchain under the same name, use a fresh cache.
 selected track, unset any explicit SDK or library directory overrides. The
 `separate-gears-lib` feature requires a split SDK; use source mode on Unix or
 provide such an SDK explicitly.
+
+### Build a development source branch
+
+Leave `LIBRIME_SYS_SOURCE_REF` unset for the usual pinned Release workflow.
+Setting it selects source mode even if a matching prebuilt release exists.
+For example, in PowerShell:
+
+```powershell
+$env:LIBRIME_SYS_SOURCE_REF = "rabbit"
+cargo build
+$env:LIBRIME_SYS_SOURCE_REF = "upstream-sync"
+cargo build
+```
+
+On Unix:
+
+```sh
+LIBRIME_SYS_SOURCE_REF=rabbit cargo build
+LIBRIME_SYS_SOURCE_REF=upstream-sync cargo build
+```
+
+A tag or full 40-character commit SHA can be used instead. If a name refers
+to both a branch and a tag, specify `refs/heads/<name>` or `refs/tags/<name>`.
+The selected ref is resolved to a SHA before cloning/fetching, and the
+source SDK cache is keyed by that SHA, host, target, toolchain and link
+layout. A moving branch may not be resolved again until Cargo reruns the
+build script; use `cargo clean -p librime-sys-xbuild` and build again to refresh
+the same branch, or use a full SHA for reproducible builds. Native bindings
+are generated from the actual selected SDK headers. The build script
+reports `DEP_RIME_LIBRIME_SOURCE_REVISION` (and `DEP_RIME_LIBRIME_SOURCE_REF` for
+an explicit selection); `LIBRIME_COMPATIBLE_VERSION` remains the declared API
+baseline, not the floating branch identity.
+
+Unset `LIBRIME_SYS_SOURCE_REF` to restore the default fixed release mode.
+Do not combine it with `LIBRIME_SYS_MODE=prebuilt`, `LIBRIME_SYS_SDK_DIR`,
+or explicit include/library directory overrides. Development revisions must
+remain compatible with the declared librime ABI.
 
 ### Experimental static link (Linux GNU x64 and Windows MSVC x64)
 

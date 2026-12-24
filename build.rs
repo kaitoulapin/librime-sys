@@ -56,6 +56,7 @@ struct Resolved {
     include_dir: PathBuf,
     lib_dir: PathBuf,
     origin: String,
+    source_revision: Option<String>,
 }
 
 fn main() {
@@ -70,6 +71,7 @@ fn main() {
         "LIBRIME_SYS_XMAKE",
         "LIBRIME_SYS_XMAKE_TOOLCHAIN",
         "LIBRIME_SYS_MODE",
+        "LIBRIME_SYS_SOURCE_REF",
         "LIBRIME_SYS_LINK",
         "LIBRIME_SYS_CACHE_DIR",
         "LIBCLANG_PATH",
@@ -82,6 +84,7 @@ fn main() {
         "build.rs",
         "build_support/xmake.rs",
         "build_support/source.rs",
+        "build_support/source_ref.rs",
         "wrapper.h",
         "include/keycodes.h",
         "include/modifiers.h",
@@ -122,15 +125,39 @@ fn main() {
         );
     }
 
+    let source_ref = match env::var("LIBRIME_SYS_SOURCE_REF") {
+        Ok(value) if !value.is_empty() => Some(value),
+        Ok(_) | Err(env::VarError::NotPresent) => None,
+        Err(error) => panic!("librime-sys: invalid LIBRIME_SYS_SOURCE_REF: {error}"),
+    };
+    if source_ref.is_some() {
+        assert!(
+            Mode::from_env().unwrap_or_else(|error| panic!("librime-sys: {}", error.message))
+                != Mode::Prebuilt,
+            "librime-sys: LIBRIME_SYS_SOURCE_REF conflicts with prebuilt mode"
+        );
+        assert!(
+            ![
+                "LIBRIME_SYS_SDK_DIR",
+                "LIBRIME_INCLUDE_DIR",
+                "RIME_INCLUDE_DIR",
+                "LIBRIME_LIB_DIR",
+                "RIME_LIB_DIR"
+            ]
+            .iter()
+            .any(|name| env::var_os(name).is_some()),
+            "librime-sys: unset explicit SDK/include/library overrides to select a source ref"
+        );
+    }
     let static_link = match env::var("LIBRIME_SYS_LINK").as_deref() {
         Ok("static") => true,
         Ok("shared" | "") | Err(env::VarError::NotPresent) => false,
         other => panic!("librime-sys: invalid LIBRIME_SYS_LINK={other:?}; use shared or static"),
     };
     let resolved = match if static_link {
-        resolve_static(&out_dir, &target)
+        resolve_static(&out_dir, &target, source_ref.as_deref())
     } else {
-        resolve(&manifest_dir, &out_dir, &target)
+        resolve(&manifest_dir, &out_dir, &target, source_ref.as_deref())
     } {
         Ok(resolved) => resolved,
         Err(failure) => panic!("librime-sys: {}", failure.message),
@@ -138,7 +165,19 @@ fn main() {
 
     println!("cargo:librime_origin={}", resolved.origin);
     println!("cargo:librime_upstream_version={upstream_version}");
-    println!("cargo:librime_version={RELEASE_TAG}");
+    if let Some(revision) = &resolved.source_revision {
+        println!("cargo:librime_source_revision={revision}");
+    }
+    if let Some(reference) = &source_ref {
+        let revision = resolved
+            .source_revision
+            .as_deref()
+            .expect("resolved source SHA");
+        println!("cargo:librime_source_ref={reference}");
+        println!("cargo:librime_version=git:{revision}");
+    } else {
+        println!("cargo:librime_version={RELEASE_TAG}");
+    }
     println!("cargo:include={}", resolved.include_dir.display());
     if let Some(root) = resolved.lib_dir.parent() {
         println!("cargo:sdk_root={}", root.display());
@@ -220,7 +259,12 @@ fn declared_upstream_version(manifest_path: &Path) -> String {
     }
 }
 
-fn resolve(manifest_dir: &Path, out_dir: &Path, target: &str) -> Result<Resolved, Failure> {
+fn resolve(
+    manifest_dir: &Path,
+    out_dir: &Path,
+    target: &str,
+    source_ref: Option<&str>,
+) -> Result<Resolved, Failure> {
     if let Some(root) = env::var_os("LIBRIME_SYS_SDK_DIR") {
         let root = PathBuf::from(root);
         return resolved_from_dist(&root, "explicit SDK", target)
@@ -258,13 +302,17 @@ fn resolve(manifest_dir: &Path, out_dir: &Path, target: &str) -> Result<Resolved
             include_dir,
             lib_dir,
             origin: "environment".to_owned(),
+            source_revision: None,
         });
     }
 
     let mode = Mode::from_env()?;
+    if source_ref.is_some() {
+        return provision_source(out_dir, target, false, source_ref);
+    }
 
     match (mode, asset_spec_for_target(target)) {
-        (Mode::Source, _) | (Mode::Auto, None) => provision_source(out_dir, target, false),
+        (Mode::Source, _) | (Mode::Auto, None) => provision_source(out_dir, target, false, None),
         (_, Some(asset)) => provision_prebuilt(out_dir, target, asset),
         (Mode::Prebuilt, None) => Err(Failure::unavailable(format!(
             "{RELEASE_TAG} has no prebuilt asset for {target}; use auto or source mode"
@@ -272,7 +320,11 @@ fn resolve(manifest_dir: &Path, out_dir: &Path, target: &str) -> Result<Resolved
     }
 }
 
-fn resolve_static(out_dir: &Path, target: &str) -> Result<Resolved, Failure> {
+fn resolve_static(
+    out_dir: &Path,
+    target: &str,
+    source_ref: Option<&str>,
+) -> Result<Resolved, Failure> {
     if !matches!(
         target,
         "x86_64-pc-windows-msvc" | "x86_64-unknown-linux-gnu"
@@ -314,7 +366,7 @@ fn resolve_static(out_dir: &Path, target: &str) -> Result<Resolved, Failure> {
     if Mode::from_env()? == Mode::Prebuilt {
         return Err(Failure::fatal("the pinned release archives contain shared libraries only; use auto or source for static linking"));
     }
-    provision_source(out_dir, target, true)
+    provision_source(out_dir, target, true, source_ref)
 }
 
 fn resolved_static_from_dist(dist: &Path, origin: &str, target: &str) -> Option<Resolved> {
@@ -343,6 +395,7 @@ fn resolved_static_from_dist(dist: &Path, origin: &str, target: &str) -> Option<
             include_dir: fs::canonicalize(include_dir).ok()?,
             lib_dir: fs::canonicalize(lib_dir).ok()?,
             origin: origin.to_owned(),
+            source_revision: None,
         }
     };
     static_sdk_links(&resolved.lib_dir, target).ok()?;
@@ -434,6 +487,7 @@ fn resolved_from_dist(dist: &Path, origin: &str, target: &str) -> Option<Resolve
                 include_dir: fs::canonicalize(&include_dir).ok()?,
                 lib_dir: fs::canonicalize(&lib_dir).ok()?,
                 origin: origin.to_owned(),
+                source_revision: None,
             });
         }
     }
@@ -568,6 +622,8 @@ fn provision_prebuilt(out_dir: &Path, target: &str, spec: AssetSpec) -> Result<R
 
 #[path = "build_support/source.rs"]
 mod source;
+#[path = "build_support/source_ref.rs"]
+mod source_ref;
 #[path = "build_support/xmake.rs"]
 mod xmake;
 use source::provision_source;

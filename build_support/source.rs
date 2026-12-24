@@ -1,4 +1,4 @@
-//! Build the same pinned fork revision when a release archive does not exist.
+//! Build a pinned release or an explicitly selected immutable source revision.
 use super::{
     cache_base, lock_cache, resolved_from_dist, resolved_static_from_dist, Failure, Resolved,
     FORK_REPO, RELEASE_TAG, SOURCE_REV,
@@ -91,6 +91,7 @@ pub(super) fn provision_source(
     out_dir: &Path,
     target: &str,
     static_link: bool,
+    source_ref: Option<&str>,
 ) -> Result<Resolved, Failure> {
     let host = env::var("HOST").unwrap_or_default();
     let native = native_target(target).ok_or_else(|| {
@@ -118,9 +119,19 @@ pub(super) fn provision_source(
     } else {
         "shared"
     };
+    let url = format!("https://github.com/{FORK_REPO}.git");
+    let revision = match source_ref {
+        Some(reference) => super::source_ref::resolve(&url, reference).map_err(Failure::fatal)?,
+        None => SOURCE_REV.to_owned(),
+    };
+    let identity = if source_ref.is_some() {
+        format!("source-ref-v1\n{FORK_REPO}\n{revision}")
+    } else {
+        // Preserve all existing caches for the default pinned release.
+        format!("{RELEASE_TAG}\n{SOURCE_REV}")
+    };
     let key = super::sha256_hex(
-        format!("{RELEASE_TAG}\n{SOURCE_REV}\n{host}\n{target}\n{toolchain:?}\n{layout}")
-            .as_bytes(),
+        format!("{identity}\n{host}\n{target}\n{toolchain:?}\n{layout}").as_bytes(),
     );
     // A short directory keeps Windows object and plugin checkout paths manageable.
     let cache = std::path::absolute(cache_base(out_dir).join("source").join(&key[..20]))
@@ -132,13 +143,15 @@ pub(super) fn provision_source(
     } else {
         resolved_from_dist
     };
-    if let Some(resolved) = resolve_sdk(&dist, "fork source cache", target) {
+    if let Some(mut resolved) = resolve_sdk(&dist, "fork source cache", target) {
+        resolved.source_revision = Some(revision.clone());
         return Ok(resolved);
     }
 
     let checkout = cache.join("checkout");
-    if !checkout.is_dir() {
-        let url = format!("https://github.com/{FORK_REPO}.git");
+    if source_ref.is_some() {
+        super::source_ref::checkout_exact(&url, &revision, &checkout).map_err(Failure::fatal)?;
+    } else if !checkout.is_dir() {
         run(
             Command::new("git")
                 .args(["clone", "--depth", "1", "--branch", RELEASE_TAG, &url])
@@ -151,9 +164,9 @@ pub(super) fn provision_source(
         .args(["rev-parse", "HEAD"])
         .output()
         .map_err(|e| Failure::fatal(format!("read pinned checkout: {e}")))?;
-    if !head.status.success() || String::from_utf8_lossy(&head.stdout).trim() != SOURCE_REV {
+    if !head.status.success() || String::from_utf8_lossy(&head.stdout).trim() != revision {
         return Err(Failure::fatal(format!(
-            "librime checkout does not match pinned {RELEASE_TAG} ({SOURCE_REV}): {}",
+            "librime checkout does not match pinned revision {revision}: {}",
             checkout.display()
         )));
     }
@@ -221,7 +234,8 @@ pub(super) fn provision_source(
     if separate {
         config.arg("--separate_libs=y");
     }
-    println!("cargo:warning=librime-sys: building {RELEASE_TAG} for {target} with Xmake");
+    let label = source_ref.unwrap_or(RELEASE_TAG);
+    println!("cargo:warning=librime-sys: building {label} ({revision}) for {target} with Xmake");
     run(
         &mut config,
         "configure librime (install Xmake 3.1+ and a native C++ toolchain)",
@@ -240,6 +254,8 @@ pub(super) fn provision_source(
     }
     std::fs::rename(&staging, &dist)
         .map_err(|e| Failure::fatal(format!("cannot publish {}: {e}", dist.display())))?;
-    resolve_sdk(&dist, "fork source", target)
-        .ok_or_else(|| Failure::fatal("could not resolve locally built librime SDK"))
+    let mut resolved = resolve_sdk(&dist, "fork source", target)
+        .ok_or_else(|| Failure::fatal("could not resolve locally built librime SDK"))?;
+    resolved.source_revision = Some(revision);
+    Ok(resolved)
 }
