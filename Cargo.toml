@@ -1,6 +1,6 @@
 [package]
 name = "librime-sys-xbuild"
-version = "0.5.0-xbuild.6"
+version = "0.5.0-xbuild.7"
 edition = "2021"
 description = "Rust FFI bindings for librime with automatic native library provisioning"
 repository = "https://github.com/rime-rs/librime-sys"

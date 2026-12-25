@@ -5,8 +5,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const FORK_REPO: &str = "kaitoulapin/librime";
-const RELEASE_TAG: &str = "1.19.0-xbuild.2";
-const SOURCE_REV: &str = "8963dc897d5b0398bf2a5979c0f27197df8f5343";
+const RELEASE_TAG: &str = "1.19.0-xbuild.3";
+const SOURCE_REV: &str = "02c84f3f0d7bd51fbb43db8d69944f3fb5e9aea0";
+// This release has no universal macOS archive. Auto mode builds the pinned source.
+const MACOS_UNIVERSAL_SHA256: Option<&str> = None;
 const USER_AGENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
 const MAX_DOWNLOAD_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -514,28 +516,26 @@ fn asset_spec_for_target(target: &str) -> Option<AssetSpec> {
         "x86_64-pc-windows-msvc" => (
             "Windows-msvc-x64.7z",
             SevenZ,
-            "093e01b0e64b74612832fd232af2264bc0732258717500253b1e77a8d6fd9093",
+            "2962fb485c52d6bc45483476d2ddf8ee47556b3be73f9ea99df1c57a0e4a81b3",
         ),
         "i686-pc-windows-msvc" => (
             "Windows-msvc-x86.7z",
             SevenZ,
-            "71e1e35202aa191e31cf96a37bff95e82a1d7f3062677f71ab27bae011d7fdb7",
+            "dde1b485facc4d5a39083c3b8f37339d84e0b233f7968c058dd0e03f2f6e96fe",
         ),
         "aarch64-pc-windows-msvc" => (
             "Windows-msvc-arm64.7z",
             SevenZ,
-            "f5b1dddf844ebe4376c96ff5d8c8e29e306fb9cf2b1f661bcca5a62bcfa17fe5",
+            "40ef60ee6c0fa626415f3f61f28b56734d16c5efe3ea54364511fb78d6619ea8",
         ),
         "x86_64-pc-windows-gnu" => (
             "Windows-mingw-x64.tar.bz2",
             TarBz2,
-            "0aaf5f6072ccc553f5aedc75cbda118974fb3aa1e581a76d55df46456e860d23",
+            "21ee1b3b139e0c92abd6a82b11c4583673594ca75b019132d7092bec7ccf2ea2",
         ),
-        "x86_64-apple-darwin" | "aarch64-apple-darwin" => (
-            "macOS-universal.tar.zst",
-            TarZst,
-            "f1da692585322eb846dbe53948c8757c9786918a90fd85b0f5cd60f3c08d914e",
-        ),
+        "x86_64-apple-darwin" | "aarch64-apple-darwin" => {
+            ("macOS-universal.tar.zst", TarZst, MACOS_UNIVERSAL_SHA256?)
+        }
         _ => return None,
     };
     Some(AssetSpec {

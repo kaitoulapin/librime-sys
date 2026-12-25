@@ -843,11 +843,11 @@ pub struct rime_api_t {
     pub get_sync_dir_s: ::std::option::Option<
         unsafe extern "C" fn(dir: *mut ::std::os::raw::c_char, buffer_size: usize),
     >,
-    #[doc = "! highlight a selection without committing"]
+    #[doc = "! Highlight an existing zero-based candidate without committing.\n! Return false if the index is absent or the highlight did not move."]
     pub highlight_candidate: ::std::option::Option<
         unsafe extern "C" fn(session_id: RimeSessionId, index: usize) -> ::std::os::raw::c_int,
     >,
-    #[doc = "! highlight a selection without committing"]
+    #[doc = "! Same for a page-relative index. Unused slots on the last page fail."]
     pub highlight_candidate_on_current_page: ::std::option::Option<
         unsafe extern "C" fn(session_id: RimeSessionId, index: usize) -> ::std::os::raw::c_int,
     >,

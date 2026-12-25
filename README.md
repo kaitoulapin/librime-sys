@@ -1,14 +1,14 @@
 # librime-sys-xbuild
 
 Rust FFI bindings for [librime](https://github.com/rime/librime). The default SDK is
-[kaitoulapin/librime 1.19.0-xbuild.2](https://github.com/kaitoulapin/librime/releases/tag/1.19.0-xbuild.2),
+[kaitoulapin/librime 1.19.0-xbuild.3](https://github.com/kaitoulapin/librime/releases/tag/1.19.0-xbuild.3),
 based on upstream 1.19.0.
 
 ## Cargo dependency
 
 ```toml
 [dependencies]
-librime-sys = { package = "librime-sys-xbuild", version = "=0.5.0-xbuild.6" }
+librime-sys = { package = "librime-sys-xbuild", version = "=0.5.0-xbuild.7" }
 ```
 
 The dependency is still imported as `librime_sys` in Rust.
@@ -21,12 +21,12 @@ The dependency is still imported as `librime_sys` in Rust.
 |---|---|
 | Windows MSVC x64, x86, ARM64 | Matching MSVC release archive |
 | Windows GNU x64 | MinGW x64 release archive |
-| macOS x64 or ARM64 | Universal release archive |
+| macOS x64 or ARM64 | Build the pinned release tag with Xmake and Xcode |
 | Other targets, including Linux | Build the pinned release tag with Xmake, where supported |
 
 Downloads are checked against pinned SHA-256 digests. A failed download or checksum
-does not trigger a source build. Release archives are unpacked in Rust (7z,
-tar.bz2, or tar.zst); no external extractor is needed. The release and source
+does not trigger a source build. Rust unpacks the 7z and tar.bz2 archives
+without an external extractor. The release and source
 caches are separate and are shared across Cargo profiles.
 
 Source mode needs Git and a C/C++ toolchain for the target. The script uses a
